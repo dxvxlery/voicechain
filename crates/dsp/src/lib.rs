@@ -1,0 +1,56 @@
+pub mod breath;
+pub mod chain;
+pub mod compressor;
+pub mod deesser;
+pub mod denoise;
+pub mod eq;
+pub mod exciter;
+pub mod gate;
+pub mod highpass;
+pub mod leveler;
+pub mod limiter;
+pub mod meter;
+pub mod micfix;
+pub mod multiband;
+pub mod parallel;
+pub mod resonance;
+pub mod saturation;
+pub mod util;
+
+pub use breath::{Breath, BreathParams};
+pub use chain::{Chain, ChainParams, Slot, Stage};
+pub use compressor::{Compressor, CompressorParams};
+pub use deesser::{DeEssShape, DeEsser, DeEsserParams};
+pub use denoise::{Denoise, DenoiseParams};
+pub use eq::{EqBand, EqParams, Equalizer};
+pub use exciter::{Exciter, ExciterMode, ExciterParams};
+pub use gate::{Gate, GateParams};
+pub use highpass::{HighPass, HighPassParams, Slope};
+pub use leveler::{Leveler, LevelerParams};
+pub use limiter::{Limiter, LimiterParams, Lookahead};
+pub use meter::{AtomicF32, Meters};
+pub use micfix::{MicFix, MicFixParams, MicModel, Room};
+pub use multiband::{default_crossovers, MbBand, Multiband, MultibandParams, MB_MAX_BANDS, MB_MIN_BANDS};
+pub use parallel::{Parallel, ParallelParams};
+pub use resonance::{ResBand, Resonance, ResonanceParams, DEFAULT_RES_FREQS, RES_BANDS};
+pub use saturation::{SatMode, Saturation, SaturationParams};
+
+pub const STAGES: usize = 15;
+
+pub trait Module {
+    type Params: Copy;
+
+    fn set_sample_rate(&mut self, sample_rate: f32);
+    fn set_params(&mut self, params: &Self::Params);
+    fn params(&self) -> Self::Params;
+    fn reset(&mut self);
+    fn process(&mut self, buf: &mut [f32]);
+
+    fn latency_samples(&self) -> usize {
+        0
+    }
+
+    fn gain_reduction_db(&self) -> f32 {
+        0.0
+    }
+}

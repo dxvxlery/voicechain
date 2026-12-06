@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/dsp", "crates/analysis", "crates/chainstate", "crates/bridge", "crates/engine", "app/src-tauri"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

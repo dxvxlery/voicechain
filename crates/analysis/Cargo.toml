@@ -1,0 +1,8 @@
+[package]
+name = "voicechain-analysis"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+voicechain-dsp = { path = "../dsp" }

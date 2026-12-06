@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoiceChain</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="tb">
+  <div class="brand"><svg viewBox="0 0 18 18"><rect width="18" height="18" rx="4.5" fill="#ededed"/><path d="M5 7.5v3M7.7 5v8M10.3 6.5v5M13 8v2" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>VoiceChain</div>
+  <div class="tb-sep"></div>
+  <div class="preset">
+    <button class="btn preset-btn" id="presetBtn"><span class="pl">Пресет</span><span id="presetName"></span><span class="dirty" id="presetDirty" hidden>изменён</span><svg viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <div class="menu" id="presetMenu" hidden></div>
+  </div>
+  <div class="seg" id="viewSeg"><button data-v="simple" class="on">Просто</button><button data-v="detail">Подробно</button></div>
+  <div class="grow"></div>
+  <div class="seg" id="abSeg" title="Две настройки для сравнения"><button data-s="A" class="on">A</button><button data-s="B">B</button></div>
+  <button class="power on" id="power" title="Включить или выключить всю обработку"><i></i><span>Обработка включена</span></button>
+</header>
+
+<div class="app">
+  <aside class="side">
+    <section>
+      <h6>Вход</h6>
+      <div class="dev">
+        <div class="dev-h"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><b>Микрофон</b><span class="clip" id="clip" title="Перегруз на входе — убавь усиление">CLIP</span></div>
+        <select class="dd" id="inDev"></select>
+        <div class="row"><label>Усиление</label><input type="range" id="inGain" min="-12" max="24" step="0.5" value="0"><span class="rv" id="inGainV"></span></div>
+        <div class="meter" id="mIn"><i></i><b></b></div>
+        <div class="scale"><span>−60</span><span>−45</span><span>−30</span><span>−15</span><span>0</span></div>
+      </div>
+    </section>
+
+    <section>
+      <h6>Выходы</h6>
+      <div class="dev" id="hpCard">
+        <div class="dev-h"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 11V8a5.5 5.5 0 0 1 11 0v3"/><rect x="2" y="10" width="3" height="4.5" rx="1"/><rect x="11" y="10" width="3" height="4.5" rx="1"/></svg><b>Наушники</b><button class="sw on" id="hpOn" title="Слушать себя"></button></div>
+        <p class="hint" id="hpHint">Слышишь себя уже обработанным</p>
+        <div class="seg full" id="hpSrc" title="Что слышно в наушниках. В Discord всегда уходит обработанный голос"><button data-v="0" class="on">Обработанный</button><button data-v="1">Без обработки</button></div>
+        <select class="dd" id="hpDev"></select>
+        <div class="row"><label>Громкость</label><input type="range" id="hpVol" min="-40" max="24" step="0.5" value="-6"><span class="rv" id="hpVolV"></span></div>
+        <div class="meter" id="mHp"><i></i><b></b></div>
+      </div>
+      <div class="dev" id="cbCard">
+        <div class="dev-h"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8h3M11.5 8h3M4.5 5.5h7v5h-7z"/></svg><b>Виртуальный кабель</b><button class="sw on" id="cbOn" title="Отдавать звук в другие программы"></button></div>
+        <p class="hint">Для Discord, OBS, Zoom, Telegram</p>
+        <div class="cb-ok">
+          <select class="dd" id="cbDev"></select>
+        </div>
+        <div class="row cb-ok"><label>Уровень</label><input type="range" id="cbVol" min="-40" max="6" step="0.5" value="0"><span class="rv" id="cbVolV"></span></div>
+        <div class="meter cb-ok" id="mCb"><i></i><b></b></div>
+        <div class="tip cb-ok"><b>Как подключить:</b> в Discord → Голос и видео → Устройство ввода выбери <code>CABLE Output</code></div>
+        <div class="cb-miss" hidden>
+          <ol class="steps">
+            <li>Скачай бесплатный <b>VB-Audio Virtual Cable</b> с сайта vb-audio.com</li>
+            <li>Распакуй и запусти <b>VBCABLE_Setup_x64</b> от администратора</li>
+            <li>Перезагрузи компьютер и нажми «Проверить снова»</li>
+          </ol>
+        </div>
+        <div class="acts cb-miss" hidden><button class="btn sm" id="cbRecheck">Проверить снова</button><button class="linkbtn" id="cbManual">Выбрать устройство вручную</button></div>
+      </div>
+    </section>
+
+    <section>
+      <h6>Задержка</h6>
+      <div class="dev">
+        <div class="lat-top"><div class="lat-n" id="latBox"><span id="latN">—</span><small>мс</small></div><div class="lat-s">от микрофона<br>до наушников</div></div>
+        <div class="lat-bar"><i class="c-in" id="lbIn"></i><i class="c-pr" id="lbPr"></i><i class="c-out" id="lbOut"></i></div>
+        <div class="lat-leg"><span><i class="c-in"></i>Вход <b id="lIn">—</b></span><span><i class="c-pr"></i>Обработка <b id="lPr">—</b></span><span><i class="c-out"></i>Выход <b id="lOut">—</b></span></div>
+        <div class="row col"><label>Драйвер</label>
+          <select class="dd" id="drv"></select>
+        </div>
+        <div class="row col"><label>Буфер, сэмплов</label><div class="seg full" id="bufSeg"><button data-b="32">32</button><button data-b="64">64</button><button data-b="128">128</button><button data-b="256">256</button></div></div>
+        <p class="note" id="drvNote"></p>
+        <div class="acts" id="asioActs" hidden><button class="btn sm" id="asioPanel">Панель драйвера</button><span class="note dim" id="asioFmt"></span></div>
+        <p class="note dim" id="cbNote">В виртуальный кабель звук уходит с небольшим запасом, чтобы Discord не ловил треск. На то, как ты слышишь себя, это не влияет.</p>
+      </div>
+    </section>
+  </aside>
+
+  <main class="main">
+    <div id="banners"></div>
+    <div id="view-simple">
+      <div class="card">
+        <div class="card-h">
+          <div class="spec-h"><b>Голос</b><div class="seg" id="specSeg"><button data-v="spec" class="on">Спектр</button><button data-v="wf" title="Как менялся звук за последние секунды. Жёлтым — то, что звенит постоянно">Спектрограмма</button></div><span class="leg" id="specLeg"><i class="lg-b"></i>до обработки<i class="lg-a"></i>после</span><div class="seg" id="wfSrc" hidden><button data-v="before" class="on">До обработки</button><button data-v="after">После</button></div></div>
+          <div class="acts">
+            <button class="btn" id="holdBtn" title="Пока держишь — слышишь необработанный звук">Удерживай — оригинал</button>
+            <button class="btn primary" id="assistBtn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.5l1.5 3.9 3.9 1.5-3.9 1.5L8 12.3 6.5 8.4 2.6 6.9l3.9-1.5z"/><path d="M13 11.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>Подобрать под мой голос</button>
+          </div>
+        </div>
+        <div class="cv-wrap" id="cvWrap">
+          <canvas id="specCv"></canvas>
+          <canvas id="wfCv" hidden></canvas>
+          <div class="badge" id="bypBadge" hidden></div>
+        </div>
+        <p class="wf-hint" id="wfHint" hidden>Время идёт слева направо, внизу низкие частоты, вверху высокие. <b>Жёлтым</b> подсвечено то, что звенит постоянно. Нажми на метку справа — частота уйдёт в «Антирезонанс».</p>
+      </div>
+      <div class="starts"><span>Начать с:</span><div id="chips"></div></div>
+      <div class="macros" id="macros"></div>
+    </div>
+
+    <div id="view-detail" hidden>
+      <div class="chain" id="chain"></div>
+      <div class="ed" id="ed"></div>
+    </div>
+  </main>
+</div>
+
+<footer class="sb">
+  <span class="st wait" id="sbState"><i></i><span>Запуск…</span></span><span id="sbRate"></span><span id="sbBuf"></span><span id="sbCpu"></span><span id="sbX"></span>
+  <span class="grow"></span><span class="demo" id="sbDemo" hidden>демо-режим: звук не подключён</span><span>VoiceChain 0.1</span>
+</footer>
+<div class="toast" id="toast" hidden></div>
+
+<div class="wz" id="wz" hidden>
+  <div class="wz-box" role="dialog" aria-modal="true" aria-labelledby="wzTitle">
+    <div class="wz-h">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.5l1.5 3.9 3.9 1.5-3.9 1.5L8 12.3 6.5 8.4 2.6 6.9l3.9-1.5z"/><path d="M13 11.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>
+      <b id="wzTitle">Подбор под голос</b><span class="wz-stp" id="wzStep"></span>
+      <div class="wz-steps" id="wzSteps"></div>
+      <button class="x" id="wzX" title="Закрыть">✕</button>
+    </div>
+    <div class="wz-b" id="wzBody"></div>
+    <div class="wz-f" id="wzFoot"></div>
+  </div>
+</div>
+
+<script src="schema.js"></script>
+<script src="backend.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

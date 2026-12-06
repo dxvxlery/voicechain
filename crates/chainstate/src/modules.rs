@@ -1,0 +1,682 @@
+//! What the user can set on each module, in UI units, and the one place where every range lives.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use voicechain_dsp::{default_crossovers, MicModel, Room, DEFAULT_RES_FREQS, MB_MAX_BANDS, MB_MIN_BANDS, RES_BANDS};
+
+/// One module of the chain as the user sees it.
+pub trait ModuleState: Serialize + DeserializeOwned + Default + Clone {
+    /// Keys a whole-module restore applies first, because setting them resets other keys.
+    const FIRST_KEYS: &'static [&'static str] = &[];
+
+    fn enabled(&self) -> bool;
+    fn set_enabled(&mut self, on: bool);
+    /// Sets one parameter, clamped to its range. `w` names it in error messages ("gate.thr").
+    fn set(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String>;
+    /// (key, min, max) of the plain numeric parameters, for the UI's sliders.
+    fn ranges() -> Vec<(&'static str, f32, f32)>;
+}
+
+/// Allowed range of a band parameter: (key, min, max). Validation and the UI both read these.
+pub type Range = (&'static str, f32, f32);
+pub const EQ_BAND_RANGES: [Range; 3] = [("f", 20.0, 20000.0), ("g", -18.0, 18.0), ("q", 0.3, 10.0)];
+pub const MB_BAND_RANGES: [Range; 5] =
+    [("thr", -60.0, 0.0), ("ratio", 1.0, 20.0), ("att", 0.1, 200.0), ("rel", 10.0, 2000.0), ("makeup", -12.0, 24.0)];
+pub const RES_BAND_RANGES: [Range; 2] = [("f", 40.0, 18000.0), ("q", 1.0, 20.0)];
+pub const MB_XO_RANGE: (f32, f32) = (30.0, 16000.0);
+
+fn clamp_to(v: f32, r: Range) -> f32 {
+    v.clamp(r.1, r.2)
+}
+
+pub(crate) fn num(v: &Value, what: &str) -> Result<f32, String> {
+    v.as_f64()
+        .map(|x| x as f32)
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| format!("{what}: ожидается число"))
+}
+
+fn unknown(w: &str) -> String {
+    format!("Неизвестный параметр {w}")
+}
+
+fn parse<T: DeserializeOwned>(v: &Value, err: impl FnOnce() -> String) -> Result<T, String> {
+    serde_json::from_value(v.clone()).map_err(|_| err())
+}
+
+fn yes() -> bool {
+    true
+}
+
+macro_rules! has_enabled {
+    ($($t:ty),*) => {$(
+        impl $t {
+            fn on(&self) -> bool { self.enabled }
+            fn turn(&mut self, on: bool) { self.enabled = on; }
+        }
+    )*};
+}
+
+has_enabled!(Gate, Nr, Hpf, Deess, Eq, Mb, Comp, Sat, Lim, BreathState, Lev, Res, Exc, MicState, NyState);
+
+/// The `set` body as a key table: `"key" => field in lo..hi`, plus free-form arms.
+macro_rules! module {
+    ($t:ty { $($key:literal => $field:ident in $lo:literal .. $hi:literal),* $(,)? } $(first: [$($first:literal),*])?) => {
+        impl ModuleState for $t {
+            $(const FIRST_KEYS: &'static [&'static str] = &[$($first),*];)?
+            fn enabled(&self) -> bool { self.on() }
+            fn set_enabled(&mut self, on: bool) { self.turn(on) }
+            #[allow(unused_variables, unreachable_code)]
+            fn set(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+                match key {
+                    $($key => self.$field = num(v, w)?.clamp($lo, $hi),)*
+                    _ => return self.set_extra(key, v, w),
+                }
+                Ok(())
+            }
+            fn ranges() -> Vec<(&'static str, f32, f32)> {
+                vec![$(($key, $lo, $hi)),*]
+            }
+        }
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gate {
+    pub enabled: bool,
+    pub thr: f32,
+    pub range: f32,
+    pub att: f32,
+    pub hold: f32,
+    pub rel: f32,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self { enabled: true, thr: -50.0, range: -24.0, att: 0.5, hold: 60.0, rel: 150.0 }
+    }
+}
+
+module!(Gate {
+    "thr" => thr in -80.0 .. -20.0,
+    "range" => range in -60.0 .. 0.0,
+    "att" => att in 0.1 .. 20.0,
+    "hold" => hold in 0.0 .. 300.0,
+    "rel" => rel in 10.0 .. 1000.0,
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Nr {
+    pub enabled: bool,
+    pub amt: f32,
+    pub sens: f32,
+}
+
+impl Default for Nr {
+    fn default() -> Self {
+        Self { enabled: true, amt: 40.0, sens: 50.0 }
+    }
+}
+
+module!(Nr { "amt" => amt in 0.0 .. 100.0, "sens" => sens in 0.0 .. 100.0 });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hpf {
+    pub enabled: bool,
+    pub freq: f32,
+    pub slope: u8,
+}
+
+impl Default for Hpf {
+    fn default() -> Self {
+        Self { enabled: true, freq: 80.0, slope: 18 }
+    }
+}
+
+module!(Hpf { "freq" => freq in 20.0 .. 300.0 });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deess {
+    pub enabled: bool,
+    pub thr: f32,
+    pub freq: f32,
+    pub range: f32,
+}
+
+impl Default for Deess {
+    fn default() -> Self {
+        Self { enabled: true, thr: -24.0, freq: 6500.0, range: -6.0 }
+    }
+}
+
+module!(Deess {
+    "thr" => thr in -50.0 .. 0.0,
+    "freq" => freq in 3000.0 .. 12000.0,
+    "range" => range in -20.0 .. 0.0,
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Band {
+    pub f: f32,
+    pub g: f32,
+    pub q: f32,
+    #[serde(default = "yes")]
+    pub on: bool,
+}
+
+pub const EQ_BANDS: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Eq {
+    pub enabled: bool,
+    pub bands: [Band; EQ_BANDS],
+}
+
+impl Default for Eq {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bands: [
+                Band { f: 120.0, g: 0.0, q: 0.7, on: true },
+                Band { f: 300.0, g: -2.0, q: 1.2, on: true },
+                Band { f: 3500.0, g: 2.0, q: 1.0, on: true },
+                Band { f: 10000.0, g: 1.5, q: 0.7, on: true },
+            ],
+        }
+    }
+}
+
+impl Eq {
+    pub fn set_band(&mut self, index: usize, f: f32, g: f32, q: f32) -> Result<(), String> {
+        if !(f.is_finite() && g.is_finite() && q.is_finite()) {
+            return Err("Полоса эквалайзера: ожидаются числа".into());
+        }
+        let b = self.bands.get_mut(index).ok_or_else(|| format!("У эквалайзера {EQ_BANDS} полосы, а не {}", index + 1))?;
+        let [rf, rg, rq] = EQ_BAND_RANGES;
+        *b = Band { f: clamp_to(f, rf), g: clamp_to(g, rg), q: clamp_to(q, rq), on: b.on };
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MbBandState {
+    pub on: bool,
+    pub thr: f32,
+    pub ratio: f32,
+    pub att: f32,
+    pub rel: f32,
+    pub makeup: f32,
+}
+
+impl Default for MbBandState {
+    fn default() -> Self {
+        Self { on: true, thr: -20.0, ratio: 2.5, att: 10.0, rel: 150.0, makeup: 0.0 }
+    }
+}
+
+impl MbBandState {
+    fn clamped(self) -> Result<Self, String> {
+        let ok = [self.thr, self.ratio, self.att, self.rel, self.makeup].iter().all(|v| v.is_finite());
+        if !ok {
+            return Err("Полоса мультибенда: ожидаются числа".into());
+        }
+        let [thr, ratio, att, rel, makeup] = MB_BAND_RANGES;
+        Ok(Self {
+            on: self.on,
+            thr: clamp_to(self.thr, thr),
+            ratio: clamp_to(self.ratio, ratio),
+            att: clamp_to(self.att, att),
+            rel: clamp_to(self.rel, rel),
+            makeup: clamp_to(self.makeup, makeup),
+        })
+    }
+}
+
+/// Multiband compressor. `xo` holds 5 crossovers, only the first `count - 1` are heard.
+/// Changing `count` resets `xo` to that count's defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mb {
+    pub enabled: bool,
+    pub count: u8,
+    pub xo: [f32; 5],
+    pub bands: [MbBandState; MB_MAX_BANDS],
+    pub mix: f32,
+    pub out: f32,
+}
+
+impl Default for Mb {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            count: 4,
+            xo: default_crossovers(4),
+            bands: [MbBandState::default(); MB_MAX_BANDS],
+            mix: 100.0,
+            out: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Comp {
+    pub enabled: bool,
+    pub thr: f32,
+    pub ratio: f32,
+    pub att: f32,
+    pub rel: f32,
+    pub knee: f32,
+    pub makeup: f32,
+    pub mix: f32,
+}
+
+impl Default for Comp {
+    fn default() -> Self {
+        Self { enabled: true, thr: -22.0, ratio: 3.0, att: 5.0, rel: 120.0, knee: 6.0, makeup: 4.0, mix: 100.0 }
+    }
+}
+
+module!(Comp {
+    "thr" => thr in -50.0 .. 0.0,
+    "ratio" => ratio in 1.0 .. 20.0,
+    "att" => att in 0.1 .. 50.0,
+    "rel" => rel in 20.0 .. 1000.0,
+    "knee" => knee in 0.0 .. 18.0,
+    "makeup" => makeup in 0.0 .. 24.0,
+    "mix" => mix in 0.0 .. 100.0,
+});
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SatKind {
+    #[default]
+    Tape,
+    Tube,
+    Hard,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sat {
+    pub enabled: bool,
+    pub mode: SatKind,
+    pub drive: f32,
+    pub tone: f32,
+    pub mix: f32,
+}
+
+impl Default for Sat {
+    fn default() -> Self {
+        Self { enabled: true, mode: SatKind::Tape, drive: 20.0, tone: 0.0, mix: 50.0 }
+    }
+}
+
+module!(Sat {
+    "drive" => drive in 0.0 .. 100.0,
+    "tone" => tone in -100.0 .. 100.0,
+    "mix" => mix in 0.0 .. 100.0,
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lim {
+    pub enabled: bool,
+    pub ceil: f32,
+    pub rel: f32,
+    pub look: f32,
+}
+
+impl Default for Lim {
+    fn default() -> Self {
+        Self { enabled: true, ceil: -1.0, rel: 50.0, look: 0.0 }
+    }
+}
+
+module!(Lim { "ceil" => ceil in -12.0 .. 0.0, "rel" => rel in 5.0 .. 500.0 });
+
+/// Breath control. `amt` 100 turns a breath down by 20 dB.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BreathState {
+    pub enabled: bool,
+    pub amt: f32,
+    pub sens: f32,
+}
+
+impl Default for BreathState {
+    fn default() -> Self {
+        Self { enabled: false, amt: 50.0, sens: 50.0 }
+    }
+}
+
+module!(BreathState { "amt" => amt in 0.0 .. 100.0, "sens" => sens in 0.0 .. 100.0 });
+
+/// Leveler: `speed` 0 is about 3 s to settle, 100 about 0.3 s.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lev {
+    pub enabled: bool,
+    pub target: f32,
+    pub range: f32,
+    pub speed: f32,
+    pub floor: f32,
+}
+
+impl Default for Lev {
+    fn default() -> Self {
+        Self { enabled: false, target: -20.0, range: 9.0, speed: 40.0, floor: -50.0 }
+    }
+}
+
+module!(Lev {
+    "target" => target in -30.0 .. -10.0,
+    "range" => range in 0.0 .. 18.0,
+    "speed" => speed in 0.0 .. 100.0,
+    "floor" => floor in -70.0 .. -30.0,
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResBandState {
+    pub f: f32,
+    pub q: f32,
+    pub on: bool,
+}
+
+impl Default for ResBandState {
+    fn default() -> Self {
+        Self { f: 1000.0, q: 6.0, on: false }
+    }
+}
+
+impl ResBandState {
+    fn clamped(self) -> Result<Self, String> {
+        if !(self.f.is_finite() && self.q.is_finite()) {
+            return Err("Полоса антирезонанса: ожидаются числа".into());
+        }
+        let [f, q] = RES_BAND_RANGES;
+        Ok(Self { f: clamp_to(self.f, f), q: clamp_to(self.q, q), on: self.on })
+    }
+}
+
+/// Resonance suppressor: up to 6 dynamic narrow cuts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Res {
+    pub enabled: bool,
+    pub depth: f32,
+    pub sens: f32,
+    pub speed: f32,
+    pub bands: [ResBandState; RES_BANDS],
+}
+
+impl Default for Res {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            depth: 6.0,
+            sens: 50.0,
+            speed: 50.0,
+            bands: std::array::from_fn(|i| ResBandState { f: DEFAULT_RES_FREQS[i], q: 6.0, on: false }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExcKind {
+    #[default]
+    Tube,
+    Tape,
+}
+
+/// Exciter («Воздух»): harmonics added above `freq`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Exc {
+    pub enabled: bool,
+    pub freq: f32,
+    pub drive: f32,
+    pub mix: f32,
+    pub mode: ExcKind,
+}
+
+impl Default for Exc {
+    fn default() -> Self {
+        Self { enabled: false, freq: 5000.0, drive: 30.0, mix: 25.0, mode: ExcKind::Tube }
+    }
+}
+
+module!(Exc {
+    "freq" => freq in 1500.0 .. 12000.0,
+    "drive" => drive in 0.0 .. 100.0,
+    "mix" => mix in 0.0 .. 100.0,
+});
+
+/// Mic and room compensation («Микрофон и комната»).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MicState {
+    pub enabled: bool,
+    pub model: String,
+    pub room: String,
+    pub strength: f32,
+    pub proximity: f32,
+}
+
+impl Default for MicState {
+    fn default() -> Self {
+        Self { enabled: false, model: "none".into(), room: "neutral".into(), strength: 100.0, proximity: 0.0 }
+    }
+}
+
+module!(MicState { "strength" => strength in 0.0 .. 100.0, "proximity" => proximity in 0.0 .. 100.0 });
+
+/// Parallel (New York) compression («Параллельная компрессия»).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NyState {
+    pub enabled: bool,
+    pub drive: f32,
+    pub blend: f32,
+    pub tone: f32,
+    pub speed: f32,
+}
+
+impl Default for NyState {
+    fn default() -> Self {
+        Self { enabled: false, drive: 50.0, blend: 30.0, tone: 40.0, speed: 50.0 }
+    }
+}
+
+module!(NyState {
+    "drive" => drive in 0.0 .. 100.0,
+    "blend" => blend in 0.0 .. 100.0,
+    "tone" => tone in 0.0 .. 100.0,
+    "speed" => speed in 0.0 .. 100.0,
+});
+
+// Keys that are not a plain number in a range.
+
+macro_rules! no_extra {
+    ($($t:ty),*) => {$(
+        impl $t {
+            fn set_extra(&mut self, _key: &str, _v: &Value, w: &str) -> Result<(), String> {
+                Err(unknown(w))
+            }
+        }
+    )*};
+}
+
+no_extra!(Gate, Nr, Deess, Comp, BreathState, Lev, NyState);
+
+impl Hpf {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "slope" => {
+                self.slope = match num(v, w)?.round() as i32 {
+                    12 => 12,
+                    18 => 18,
+                    24 => 24,
+                    _ => return Err(format!("{w}: 12, 18 или 24")),
+                }
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+module!(Eq {});
+
+impl Eq {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "bands" => {
+                let bands: Vec<Band> = parse(v, || format!("{w}: ожидается {EQ_BANDS} полосы {{f, g, q}}"))?;
+                if bands.len() != EQ_BANDS {
+                    return Err(format!("{w}: ожидается {EQ_BANDS} полосы"));
+                }
+                let mut next = self.clone();
+                for (i, b) in bands.iter().enumerate() {
+                    next.set_band(i, b.f, b.g, b.q)?;
+                    next.bands[i].on = b.on;
+                }
+                *self = next;
+                Ok(())
+            }
+            _ => Err(unknown(w)),
+        }
+    }
+}
+
+module!(Mb { "mix" => mix in 0.0 .. 100.0, "out" => out in -24.0 .. 24.0 } first: ["count"]);
+
+impl Mb {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "count" => {
+                let n = num(v, w)?.round();
+                if !(MB_MIN_BANDS as f32..=MB_MAX_BANDS as f32).contains(&n) {
+                    return Err(format!("{w}: от {MB_MIN_BANDS} до {MB_MAX_BANDS} полос"));
+                }
+                if n as u8 != self.count {
+                    self.count = n as u8;
+                    self.xo = default_crossovers(n as usize);
+                }
+            }
+            "xo" => {
+                let xs: Vec<f32> = parse(v, || format!("{w}: ожидается список частот"))?;
+                if xs.is_empty() || xs.len() > 5 || xs.iter().any(|x| !x.is_finite()) {
+                    return Err(format!("{w}: от 1 до 5 частот"));
+                }
+                for (slot, x) in self.xo.iter_mut().zip(xs) {
+                    *slot = x.clamp(MB_XO_RANGE.0, MB_XO_RANGE.1);
+                }
+            }
+            "bands" => {
+                let bands: Vec<MbBandState> = parse(v, || format!("{w}: ожидается список полос"))?;
+                if bands.is_empty() || bands.len() > MB_MAX_BANDS {
+                    return Err(format!("{w}: от 1 до {MB_MAX_BANDS} полос"));
+                }
+                let clamped = bands.into_iter().map(MbBandState::clamped).collect::<Result<Vec<_>, _>>()?;
+                for (slot, b) in self.bands.iter_mut().zip(clamped) {
+                    *slot = b;
+                }
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+impl Sat {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "mode" => self.mode = parse(v, || format!("{w}: tape, tube или hard"))?,
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+impl Lim {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            // Look-ahead snaps to the three lengths the limiter has: off, 0.5 ms, 1 ms.
+            "look" => {
+                let x = num(v, w)?;
+                self.look = if x < 0.25 {
+                    0.0
+                } else if x < 0.75 {
+                    0.5
+                } else {
+                    1.0
+                };
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+module!(Res {
+    "depth" => depth in 0.0 .. 18.0,
+    "sens" => sens in 0.0 .. 100.0,
+    "speed" => speed in 0.0 .. 100.0,
+});
+
+impl Res {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "bands" => {
+                let bands: Vec<ResBandState> = parse(v, || format!("{w}: ожидается список полос {{f, q, on}}"))?;
+                if bands.is_empty() || bands.len() > RES_BANDS {
+                    return Err(format!("{w}: от 1 до {RES_BANDS} полос"));
+                }
+                let clamped = bands.into_iter().map(ResBandState::clamped).collect::<Result<Vec<_>, _>>()?;
+                for (slot, b) in self.bands.iter_mut().zip(clamped) {
+                    *slot = b;
+                }
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+impl Exc {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "mode" => self.mode = parse(v, || format!("{w}: tube или tape"))?,
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+impl MicState {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        let id = v.as_str().unwrap_or_default();
+        match key {
+            "model" => {
+                MicModel::from_id(id).ok_or_else(|| format!("{w}: неизвестная модель микрофона"))?;
+                self.model = id.to_string();
+            }
+            "room" => {
+                Room::from_id(id).ok_or_else(|| format!("{w}: neutral, small или large"))?;
+                self.room = id.to_string();
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,531 @@
+use std::sync::Arc;
+
+use crate::breath::{Breath, BreathParams};
+use crate::compressor::{Compressor, CompressorParams};
+use crate::deesser::{DeEsser, DeEsserParams};
+use crate::denoise::{Denoise, DenoiseParams};
+use crate::eq::{EqParams, Equalizer};
+use crate::exciter::{Exciter, ExciterParams};
+use crate::gate::{Gate, GateParams};
+use crate::highpass::{HighPass, HighPassParams};
+use crate::leveler::{Leveler, LevelerParams};
+use crate::limiter::{Limiter, LimiterParams};
+use crate::meter::{LevelMeter, Meters};
+use crate::micfix::{MicFix, MicFixParams};
+use crate::multiband::{Multiband, MultibandParams};
+use crate::parallel::{Parallel, ParallelParams};
+use crate::resonance::{Resonance, ResonanceParams};
+use crate::saturation::{Saturation, SaturationParams};
+use crate::util::{clamp_or, db_to_lin, Smoother};
+use crate::{Module, STAGES};
+
+const FADE_MS: f32 = 10.0;
+const GAIN_GLIDE_MS: f32 = 20.0;
+const SLOT_CHUNK: usize = 256;
+const MAX_COMPENSATION_MS: f32 = 5.0;
+const INPUT_CLAMP: f32 = 16.0;
+/// Order switch: fade out, swap, fade back in — each half this long.
+const ORDER_FADE_MS: f32 = 5.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Gate = 0,
+    Denoise = 1,
+    HighPass = 2,
+    DeEsser = 3,
+    Eq = 4,
+    Compressor = 5,
+    Saturation = 6,
+    Limiter = 7,
+    Multiband = 8,
+    Breath = 9,
+    Leveler = 10,
+    Resonance = 11,
+    Exciter = 12,
+    Mic = 13,
+    Parallel = 14,
+}
+
+impl Stage {
+    pub const ALL: [Stage; STAGES] = [
+        Stage::Gate,
+        Stage::Denoise,
+        Stage::HighPass,
+        Stage::DeEsser,
+        Stage::Eq,
+        Stage::Compressor,
+        Stage::Saturation,
+        Stage::Limiter,
+        Stage::Multiband,
+        Stage::Breath,
+        Stage::Leveler,
+        Stage::Resonance,
+        Stage::Exciter,
+        Stage::Mic,
+        Stage::Parallel,
+    ];
+}
+
+/// `output_gain_db` sits before the limiter so the ceiling still holds.
+/// `tone_after_dynamics` moves the EQ and the de-esser after the compressors (EQ → de-esser
+/// right before the exciter), as broadcast racks do, so the compression does not even out
+/// the tonal shaping and the de-esser catches what the EQ and compression brightened.
+/// The multiband compressor, breath control, leveler, resonance suppressor and exciter
+/// as well as mic compensation and parallel compression are bypassed by default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChainParams {
+    pub input_gain_db: f32,
+    pub output_gain_db: f32,
+    pub gate: GateParams,
+    pub denoise: DenoiseParams,
+    pub high_pass: HighPassParams,
+    pub de_esser: DeEsserParams,
+    pub eq: EqParams,
+    pub compressor: CompressorParams,
+    pub multiband: MultibandParams,
+    pub saturation: SaturationParams,
+    pub limiter: LimiterParams,
+    pub breath: BreathParams,
+    pub leveler: LevelerParams,
+    pub resonance: ResonanceParams,
+    pub exciter: ExciterParams,
+    pub mic: MicFixParams,
+    pub parallel: ParallelParams,
+    pub tone_after_dynamics: bool,
+    pub bypass: [bool; STAGES],
+}
+
+impl Default for ChainParams {
+    fn default() -> Self {
+        let mut bypass = [false; STAGES];
+        for s in [Stage::Multiband, Stage::Breath, Stage::Leveler, Stage::Resonance, Stage::Exciter, Stage::Mic, Stage::Parallel] {
+            bypass[s as usize] = true;
+        }
+        Self {
+            input_gain_db: 0.0,
+            output_gain_db: 0.0,
+            gate: GateParams::default(),
+            denoise: DenoiseParams::default(),
+            high_pass: HighPassParams::default(),
+            de_esser: DeEsserParams::default(),
+            eq: EqParams::default(),
+            compressor: CompressorParams::default(),
+            multiband: MultibandParams::default(),
+            saturation: SaturationParams::default(),
+            limiter: LimiterParams::default(),
+            breath: BreathParams::default(),
+            leveler: LevelerParams::default(),
+            resonance: ResonanceParams::default(),
+            exciter: ExciterParams::default(),
+            mic: MicFixParams::default(),
+            parallel: ParallelParams::default(),
+            tone_after_dynamics: false,
+            bypass,
+        }
+    }
+}
+
+/// Wraps a module with a click-free bypass. The dry path is delayed by the module's
+/// latency through a ring that always sees the input, so a bypass never replays stale audio.
+pub struct Slot<M: Module> {
+    module: M,
+    mix: f32,
+    target: f32,
+    step: f32,
+    stale: bool,
+    scratch: Vec<f32>,
+    delay: Vec<f32>,
+    delay_len: usize,
+    delay_pos: usize,
+}
+
+impl<M: Module> Slot<M> {
+    fn new(module: M, sample_rate: f32) -> Self {
+        let mut s = Self {
+            module,
+            mix: 1.0,
+            target: 1.0,
+            step: 1.0,
+            stale: false,
+            scratch: vec![0.0; SLOT_CHUNK],
+            delay: Vec::new(),
+            delay_len: 0,
+            delay_pos: 0,
+        };
+        s.set_sample_rate(sample_rate);
+        s
+    }
+
+    fn remember(&mut self, chunk: &[f32]) {
+        let len = self.delay_len;
+        if len == 0 {
+            return;
+        }
+        for &x in chunk {
+            self.delay[self.delay_pos] = x;
+            self.delay_pos += 1;
+            if self.delay_pos == len {
+                self.delay_pos = 0;
+            }
+        }
+    }
+
+    fn delay_in_place(&mut self, chunk: &mut [f32]) {
+        let len = self.delay_len;
+        if len == 0 {
+            return;
+        }
+        for x in chunk.iter_mut() {
+            let out = self.delay[self.delay_pos];
+            self.delay[self.delay_pos] = *x;
+            self.delay_pos += 1;
+            if self.delay_pos == len {
+                self.delay_pos = 0;
+            }
+            *x = out;
+        }
+    }
+
+    fn prime(&mut self) {
+        let len = self.delay_len;
+        if len == 0 {
+            return;
+        }
+        let mut tmp = std::mem::take(&mut self.scratch);
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(tmp.len());
+            for (k, v) in tmp[..n].iter_mut().enumerate() {
+                *v = self.delay[(self.delay_pos + done + k) % len];
+            }
+            self.module.process(&mut tmp[..n]);
+            done += n;
+        }
+        self.scratch = tmp;
+    }
+
+    fn sync_delay(&mut self) {
+        let len = self.module.latency_samples().min(self.delay.len());
+        if len != self.delay_len {
+            self.delay_len = len;
+            self.delay_pos = 0;
+            self.delay.iter_mut().for_each(|v| *v = 0.0);
+        }
+    }
+
+    pub fn module(&self) -> &M {
+        &self.module
+    }
+
+    pub fn module_mut(&mut self) -> &mut M {
+        &mut self.module
+    }
+
+    pub fn set_bypass(&mut self, bypass: bool) {
+        self.target = if bypass { 0.0 } else { 1.0 };
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        self.target == 0.0
+    }
+
+    pub fn gain_reduction_db(&self) -> f32 {
+        if self.mix == 0.0 {
+            0.0
+        } else {
+            self.module.gain_reduction_db() * self.mix
+        }
+    }
+
+    fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.module.set_sample_rate(sample_rate);
+        self.step = 1.0 / (FADE_MS * 0.001 * sample_rate).max(1.0);
+        self.delay = vec![0.0; (MAX_COMPENSATION_MS * 0.001 * sample_rate).ceil() as usize + 1];
+        self.delay_len = usize::MAX;
+        self.sync_delay();
+    }
+
+    fn reset(&mut self) {
+        self.module.reset();
+        self.mix = self.target;
+        self.stale = self.target == 0.0;
+        self.delay_len = usize::MAX;
+        self.sync_delay();
+    }
+
+    fn process(&mut self, buf: &mut [f32]) {
+        self.sync_delay();
+        for chunk in buf.chunks_mut(SLOT_CHUNK) {
+            if self.mix == self.target {
+                if self.target == 1.0 {
+                    self.remember(chunk);
+                    self.module.process(chunk);
+                } else {
+                    self.delay_in_place(chunk);
+                    self.stale = true;
+                }
+                continue;
+            }
+            if self.stale {
+                self.module.reset();
+                self.prime();
+                self.stale = false;
+            }
+            let n = chunk.len();
+            let mut dry = std::mem::take(&mut self.scratch);
+            dry[..n].copy_from_slice(chunk);
+            self.delay_in_place(&mut dry[..n]);
+            self.module.process(chunk);
+            for (y, &d) in chunk.iter_mut().zip(dry[..n].iter()) {
+                self.mix = if self.target > self.mix {
+                    (self.mix + self.step).min(1.0)
+                } else {
+                    (self.mix - self.step).max(0.0)
+                };
+                *y = d + (*y - d) * self.mix;
+            }
+            self.scratch = dry;
+        }
+    }
+}
+
+/// Every slot of the chain, listed once: the per-stage plumbing below is generated from it.
+/// `gain_reduction_db` and `is_bypassed` match on `Stage`, so a stage left out does not compile.
+macro_rules! slots {
+    ($($field:ident => $stage:ident),* $(,)?) => {
+        impl Chain {
+            fn slots_set_sample_rate(&mut self, sample_rate: f32) {
+                $(self.$field.set_sample_rate(sample_rate);)*
+            }
+
+            fn slots_set_params(&mut self, p: &ChainParams) {
+                $(
+                    self.$field.module.set_params(&p.$field);
+                    self.$field.set_bypass(p.bypass[Stage::$stage as usize]);
+                )*
+            }
+
+            fn slots_reset(&mut self) {
+                $(self.$field.reset();)*
+            }
+
+            fn slots_latency(&self) -> usize {
+                0 $(+ self.$field.module.latency_samples())*
+            }
+
+            pub fn gain_reduction_db(&self, stage: Stage) -> f32 {
+                match stage {
+                    $(Stage::$stage => self.$field.gain_reduction_db(),)*
+                }
+            }
+
+            /// Where the stage is heading (a bypass fades for a few ms).
+            pub fn is_bypassed(&self, stage: Stage) -> bool {
+                match stage {
+                    $(Stage::$stage => self.$field.is_bypassed(),)*
+                }
+            }
+        }
+    };
+}
+
+slots! {
+    gate => Gate,
+    denoise => Denoise,
+    high_pass => HighPass,
+    de_esser => DeEsser,
+    eq => Eq,
+    compressor => Compressor,
+    multiband => Multiband,
+    saturation => Saturation,
+    limiter => Limiter,
+    breath => Breath,
+    leveler => Leveler,
+    resonance => Resonance,
+    exciter => Exciter,
+    mic => Mic,
+    parallel => Parallel,
+}
+
+pub struct Chain {
+    sample_rate: f32,
+    params: ChainParams,
+    input_gain: Smoother,
+    output_gain: Smoother,
+    pub gate: Slot<Gate>,
+    pub denoise: Slot<Denoise>,
+    pub high_pass: Slot<HighPass>,
+    pub de_esser: Slot<DeEsser>,
+    pub eq: Slot<Equalizer>,
+    pub compressor: Slot<Compressor>,
+    pub multiband: Slot<Multiband>,
+    pub saturation: Slot<Saturation>,
+    pub limiter: Slot<Limiter>,
+    pub breath: Slot<Breath>,
+    pub leveler: Slot<Leveler>,
+    pub resonance: Slot<Resonance>,
+    pub exciter: Slot<Exciter>,
+    pub mic: Slot<MicFix>,
+    pub parallel: Slot<Parallel>,
+    meters: Arc<Meters>,
+    post_active: bool,
+    order_gain: f32,
+    order_step: f32,
+    in_meter: LevelMeter,
+    out_meter: LevelMeter,
+}
+
+impl Chain {
+    pub fn new(sample_rate: f32) -> Self {
+        let mut c = Self {
+            sample_rate,
+            params: ChainParams::default(),
+            input_gain: Smoother::new(1.0),
+            output_gain: Smoother::new(1.0),
+            gate: Slot::new(Gate::new(sample_rate), sample_rate),
+            denoise: Slot::new(Denoise::new(sample_rate), sample_rate),
+            high_pass: Slot::new(HighPass::new(sample_rate), sample_rate),
+            de_esser: Slot::new(DeEsser::new(sample_rate), sample_rate),
+            eq: Slot::new(Equalizer::new(sample_rate), sample_rate),
+            compressor: Slot::new(Compressor::new(sample_rate), sample_rate),
+            multiband: Slot::new(Multiband::new(sample_rate), sample_rate),
+            saturation: Slot::new(Saturation::new(sample_rate), sample_rate),
+            limiter: Slot::new(Limiter::new(sample_rate), sample_rate),
+            breath: Slot::new(Breath::new(sample_rate), sample_rate),
+            leveler: Slot::new(Leveler::new(sample_rate), sample_rate),
+            resonance: Slot::new(Resonance::new(sample_rate), sample_rate),
+            exciter: Slot::new(Exciter::new(sample_rate), sample_rate),
+            mic: Slot::new(MicFix::new(sample_rate), sample_rate),
+            parallel: Slot::new(Parallel::new(sample_rate), sample_rate),
+            meters: Arc::new(Meters::default()),
+            post_active: false,
+            order_gain: 1.0,
+            order_step: 1.0,
+            in_meter: LevelMeter::default(),
+            out_meter: LevelMeter::default(),
+        };
+        c.set_sample_rate(sample_rate);
+        c
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+        self.input_gain.set_time(GAIN_GLIDE_MS, sample_rate);
+        self.output_gain.set_time(GAIN_GLIDE_MS, sample_rate);
+        self.order_step = 1.0 / (ORDER_FADE_MS * 0.001 * sample_rate).max(1.0);
+        self.slots_set_sample_rate(sample_rate);
+        let p = self.params;
+        self.set_params(&p);
+        self.reset();
+    }
+
+    pub fn params(&self) -> &ChainParams {
+        &self.params
+    }
+
+    pub fn set_params(&mut self, p: &ChainParams) {
+        self.params = *p;
+        self.input_gain.set_target(db_to_lin(clamp_or(p.input_gain_db, -24.0, 24.0, 0.0)));
+        self.output_gain.set_target(db_to_lin(clamp_or(p.output_gain_db, -24.0, 24.0, 0.0)));
+        self.slots_set_params(p);
+    }
+
+    pub fn reset(&mut self) {
+        self.input_gain.snap();
+        self.output_gain.snap();
+        self.post_active = self.params.tone_after_dynamics;
+        self.order_gain = 1.0;
+        self.slots_reset();
+        self.in_meter.reset();
+        self.out_meter.reset();
+    }
+
+    /// Whether the EQ and de-esser currently run after the compressors (follows the
+    /// parameter after the short fade that hides the swap).
+    pub fn tone_after_dynamics(&self) -> bool {
+        self.post_active
+    }
+
+    /// Constant whatever is bypassed, so the host never has to re-align.
+    pub fn latency_samples(&self) -> usize {
+        self.slots_latency()
+    }
+
+    pub fn meters(&self) -> Arc<Meters> {
+        Arc::clone(&self.meters)
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        if buf.is_empty() {
+            return;
+        }
+        for x in buf.iter_mut() {
+            let v = if x.is_finite() { x.clamp(-INPUT_CLAMP, INPUT_CLAMP) } else { 0.0 };
+            *x = v * self.input_gain.next();
+        }
+        let sr = self.sample_rate;
+        self.in_meter.measure(buf, sr, &self.meters.input_peak, &self.meters.input_rms);
+
+        // Denoise must see ungated pauses, otherwise it learns the gated floor as noise.
+        self.high_pass.process(buf);
+        self.mic.process(buf);
+        self.denoise.process(buf);
+        self.gate.process(buf);
+        self.breath.process(buf);
+        self.leveler.process(buf);
+        self.resonance.process(buf);
+        let post = self.post_active;
+        if !post {
+            self.de_esser.process(buf);
+            self.eq.process(buf);
+        }
+        self.compressor.process(buf);
+        self.multiband.process(buf);
+        self.parallel.process(buf);
+        if post {
+            self.eq.process(buf);
+            self.de_esser.process(buf);
+        }
+        self.exciter.process(buf);
+        self.saturation.process(buf);
+        let switching = post != self.params.tone_after_dynamics;
+        if switching || self.order_gain < 1.0 {
+            let want = if switching { 0.0 } else { 1.0 };
+            for x in buf.iter_mut() {
+                self.order_gain = if want > self.order_gain {
+                    (self.order_gain + self.order_step).min(1.0)
+                } else {
+                    (self.order_gain - self.order_step).max(0.0)
+                };
+                *x *= self.output_gain.next() * self.order_gain;
+            }
+            if switching && self.order_gain == 0.0 {
+                self.post_active = self.params.tone_after_dynamics;
+            }
+        } else {
+            for x in buf.iter_mut() {
+                *x *= self.output_gain.next();
+            }
+        }
+        self.limiter.process(buf);
+
+        self.out_meter.measure(buf, sr, &self.meters.output_peak, &self.meters.output_rms);
+        for stage in Stage::ALL {
+            self.meters.gain_reduction_db[stage as usize].store(self.gain_reduction_db(stage));
+        }
+        let mb_mix = self.multiband.mix;
+        let mb = self.multiband.module.band_gain_reduction_db();
+        for (cell, gr) in self.meters.mb_gain_reduction_db.iter().zip(mb) {
+            cell.store(gr * mb_mix);
+        }
+        let res_mix = self.resonance.mix;
+        let res = self.resonance.module.band_gain_reduction_db();
+        for (cell, gr) in self.meters.res_gain_reduction_db.iter().zip(res) {
+            cell.store(gr * res_mix);
+        }
+    }
+}
