@@ -3,8 +3,8 @@ use voicechain_analysis::VoiceProfiler;
 use voicechain_chainstate::presets::{builtin_chain, builtin_module, builtin_names};
 use voicechain_chainstate::schema::ui_schema_js;
 use voicechain_chainstate::wizard::{build_report, GoalsDto};
-use voicechain_chainstate::{module_ids, ChainState, Solo, MODULES};
-use voicechain_dsp::{ChainParams, Stage, STAGES};
+use voicechain_chainstate::{module_ids, ChainState, MbDet, Solo, MODULES};
+use voicechain_dsp::{ChainParams, Lookahead, MbDetector, Stage, STAGES};
 
 #[test]
 fn registry_covers_every_stage_once() {
@@ -121,7 +121,41 @@ fn audition_preset_puts_tone_after_dynamics() {
     assert!(!p.bypass[Stage::Multiband as usize]);
     assert!(p.bypass[Stage::Compressor as usize]);
     assert!(p.bypass[Stage::Saturation as usize], "в стойке Audition нет сатурации");
+    assert!(p.bypass[Stage::Gate as usize], "в стойке Audition нет гейта");
+    assert!(!p.bypass[Stage::Exciter as usize], "в Мастеринге Audition включён Exciter Tube");
+    assert!(p.denoise_after_dynamics, "ANR в Audition стоит после компрессии");
+    assert_eq!(p.multiband.detector, MbDetector::Rms);
+    assert_eq!(p.limiter.lookahead, Lookahead::SevenMs);
+    assert_eq!(p.de_esser.width_oct, 1.5);
+    assert_eq!((p.de_esser.attack_ms, p.de_esser.release_ms), (100.0, 10.0), "медленная атака, как у DeEsser Audition");
     assert_eq!(c.mb.count, 4);
+}
+
+#[test]
+fn audition_rack_keys_are_validated() {
+    let mut c = ChainState::default();
+    c.set_param("lim", "look", &json!(4.2)).unwrap();
+    assert_eq!(c.lim.look, 5.0);
+    c.set_param("lim", "look", &json!(30)).unwrap();
+    assert_eq!(c.lim.look, 7.0);
+    c.set_param("nr", "post", &json!(true)).unwrap();
+    assert!(c.nr.post);
+    assert!(c.set_param("nr", "post", &json!("yes")).is_err());
+    c.set_param("mb", "det", &json!("rms")).unwrap();
+    assert_eq!(c.mb.det, MbDet::Rms);
+    assert!(c.set_param("mb", "det", &json!("loud")).is_err());
+    c.set_param("deess", "width", &json!(9)).unwrap();
+    assert_eq!(c.deess.width, 3.0);
+    c.set_param("deess", "att", &json!(1000)).unwrap();
+    assert_eq!(c.deess.att, 300.0);
+    c.set_param("deess", "rel", &json!(1)).unwrap();
+    assert_eq!(c.deess.rel, 5.0);
+    c.set_param("deess", "range", &json!(-30)).unwrap();
+    assert_eq!(c.deess.range, -24.0);
+    let p = c.to_dsp(Solo::default());
+    assert!(p.denoise_after_dynamics);
+    assert_eq!(p.multiband.detector, MbDetector::Rms);
+    assert_eq!(p.limiter.lookahead, Lookahead::SevenMs);
 }
 
 #[test]
@@ -224,4 +258,25 @@ fn ui_schema_file_is_up_to_date() {
     }
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "app/ui/schema.js устарел: прогони тесты voicechain-chainstate с UPDATE_SCHEMA=1");
+}
+
+/// The user-preset copy in docs/research loads without rejected values and plays the same
+/// rack as the built-in preset.
+#[test]
+fn audition_user_preset_matches_the_builtin() {
+    let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/research/audition-vox.chain-preset.json")).unwrap();
+    let file: Value = serde_json::from_str(&raw).unwrap();
+    let c: ChainState = serde_json::from_value(file["values"].clone()).unwrap();
+    let (s, rejected) = c.sanitize();
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let b = builtin_chain("Радио-диктор (как в Audition)").unwrap();
+    let (u, bp) = (s.to_dsp(Solo::default()), b.to_dsp(Solo::default()));
+    assert_eq!(u.bypass, bp.bypass);
+    assert_eq!((u.tone_after_dynamics, u.denoise_after_dynamics), (bp.tone_after_dynamics, bp.denoise_after_dynamics));
+    assert_eq!(u.eq, bp.eq);
+    assert_eq!(u.multiband, bp.multiband);
+    assert_eq!(u.de_esser, bp.de_esser);
+    assert_eq!(u.limiter, bp.limiter);
+    assert_eq!(u.denoise, bp.denoise);
+    assert_eq!(u.exciter, bp.exciter);
 }

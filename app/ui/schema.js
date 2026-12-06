@@ -67,10 +67,13 @@ window.VC_SCHEMA = {
           "thr": -22.5
         },
         "deess": {
+          "att": 0.5,
           "enabled": true,
           "freq": 6500.0,
           "range": -6.750000476837158,
-          "thr": -23.25
+          "rel": 60.0,
+          "thr": -23.25,
+          "width": 1.0
         },
         "eq": {
           "bands": [
@@ -186,6 +189,7 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "peak",
           "enabled": false,
           "mix": 100.0,
           "out": 0.0,
@@ -207,6 +211,7 @@ window.VC_SCHEMA = {
         "nr": {
           "amt": 45.0,
           "enabled": true,
+          "post": false,
           "sens": 50.0
         },
         "ny": {
@@ -284,10 +289,13 @@ window.VC_SCHEMA = {
           "thr": -25.5
         },
         "deess": {
+          "att": 0.5,
           "enabled": true,
           "freq": 6500.0,
           "range": -6.0,
-          "thr": -22.0
+          "rel": 60.0,
+          "thr": -22.0,
+          "width": 1.0
         },
         "eq": {
           "bands": [
@@ -403,6 +411,7 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "peak",
           "enabled": false,
           "mix": 100.0,
           "out": 0.0,
@@ -424,6 +433,7 @@ window.VC_SCHEMA = {
         "nr": {
           "amt": 60.0,
           "enabled": true,
+          "post": false,
           "sens": 50.0
         },
         "ny": {
@@ -501,10 +511,13 @@ window.VC_SCHEMA = {
           "thr": -24.0
         },
         "deess": {
+          "att": 0.5,
           "enabled": true,
           "freq": 6500.0,
           "range": -5.25,
-          "thr": -20.75
+          "rel": 60.0,
+          "thr": -20.75,
+          "width": 1.0
         },
         "eq": {
           "bands": [
@@ -620,6 +633,7 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "peak",
           "enabled": false,
           "mix": 100.0,
           "out": 0.0,
@@ -641,6 +655,7 @@ window.VC_SCHEMA = {
         "nr": {
           "amt": 40.0,
           "enabled": true,
+          "post": false,
           "sens": 50.0
         },
         "ny": {
@@ -718,10 +733,13 @@ window.VC_SCHEMA = {
           "thr": -19.5
         },
         "deess": {
+          "att": 0.5,
           "enabled": true,
           "freq": 6500.0,
           "range": -7.500000476837158,
-          "thr": -24.5
+          "rel": 60.0,
+          "thr": -24.5,
+          "width": 1.0
         },
         "eq": {
           "bands": [
@@ -837,6 +855,7 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "peak",
           "enabled": false,
           "mix": 100.0,
           "out": 0.0,
@@ -858,6 +877,7 @@ window.VC_SCHEMA = {
         "nr": {
           "amt": 25.0,
           "enabled": true,
+          "post": false,
           "sens": 50.0
         },
         "ny": {
@@ -935,10 +955,13 @@ window.VC_SCHEMA = {
           "thr": -21.0
         },
         "deess": {
+          "att": 0.5,
           "enabled": true,
           "freq": 6500.0,
           "range": -4.5,
-          "thr": -19.5
+          "rel": 60.0,
+          "thr": -19.5,
+          "width": 1.0
         },
         "eq": {
           "bands": [
@@ -1054,6 +1077,7 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "peak",
           "enabled": false,
           "mix": 100.0,
           "out": 0.0,
@@ -1075,6 +1099,7 @@ window.VC_SCHEMA = {
         "nr": {
           "amt": 70.0,
           "enabled": true,
+          "post": false,
           "sens": 50.0
         },
         "ny": {
@@ -1152,58 +1177,61 @@ window.VC_SCHEMA = {
           "thr": -22.0
         },
         "deess": {
+          "att": 100.0,
           "enabled": true,
-          "freq": 6300.0,
-          "range": -10.0,
-          "thr": -32.0
+          "freq": 5070.0,
+          "range": -24.0,
+          "rel": 10.0,
+          "thr": -37.0,
+          "width": 1.5
         },
         "eq": {
           "bands": [
             {
-              "f": 148.0,
-              "g": 6.0,
+              "f": 137.0,
+              "g": 7.699999809265137,
               "on": true,
-              "q": 0.9399999976158142
+              "q": 0.7799999713897705
             },
             {
               "f": 260.0,
-              "g": -3.200000047683716,
+              "g": -3.700000047683716,
               "on": true,
-              "q": 2.200000047683716
+              "q": 2.0
             },
             {
-              "f": 3000.0,
-              "g": 0.0,
-              "on": false,
-              "q": 1.0
+              "f": 20000.0,
+              "g": 4.699999809265137,
+              "on": true,
+              "q": 1.4700000286102295
             },
             {
-              "f": 8400.0,
-              "g": 5.0,
+              "f": 5270.0,
+              "g": 5.199999809265137,
               "on": true,
-              "q": 0.5299999713897705
+              "q": 0.6499999761581421
             }
           ],
           "enabled": true
         },
         "exc": {
           "drive": 30.0,
-          "enabled": false,
-          "freq": 5000.0,
-          "mix": 25.0,
+          "enabled": true,
+          "freq": 3500.0,
+          "mix": 8.0,
           "mode": "tube"
         },
         "gate": {
-          "att": 1.0,
-          "enabled": true,
-          "hold": 80.0,
-          "range": -10.0,
-          "rel": 250.0,
-          "thr": -55.0
+          "att": 0.5,
+          "enabled": false,
+          "hold": 60.0,
+          "range": -24.0,
+          "rel": 150.0,
+          "thr": -50.0
         },
         "hpf": {
           "enabled": true,
-          "freq": 80.0,
+          "freq": 84.0,
           "slope": 24
         },
         "lev": {
@@ -1216,8 +1244,8 @@ window.VC_SCHEMA = {
         "lim": {
           "ceil": -0.5,
           "enabled": true,
-          "look": 1.0,
-          "rel": 100.0
+          "look": 7.0,
+          "rel": 65.0
         },
         "mb": {
           "bands": [
@@ -1226,32 +1254,32 @@ window.VC_SCHEMA = {
               "makeup": 0.0,
               "on": true,
               "ratio": 2.299999952316284,
-              "rel": 100.0,
-              "thr": -39.0
-            },
-            {
-              "att": 3.0,
-              "makeup": 0.0,
-              "on": true,
-              "ratio": 2.5999999046325684,
-              "rel": 100.0,
-              "thr": -35.0
+              "rel": 30.0,
+              "thr": -39.5
             },
             {
               "att": 2.5,
               "makeup": 0.0,
               "on": true,
               "ratio": 2.5999999046325684,
-              "rel": 100.0,
-              "thr": -40.0
+              "rel": 30.0,
+              "thr": -38.0
             },
             {
-              "att": 3.0,
+              "att": 1.5,
               "makeup": 0.0,
               "on": true,
-              "ratio": 3.0,
-              "rel": 100.0,
-              "thr": -40.0
+              "ratio": 2.5999999046325684,
+              "rel": 30.0,
+              "thr": -44.0
+            },
+            {
+              "att": 1.5,
+              "makeup": 0.0,
+              "on": true,
+              "ratio": 3.200000047683716,
+              "rel": 30.0,
+              "thr": -43.5
             },
             {
               "att": 10.0,
@@ -1271,9 +1299,10 @@ window.VC_SCHEMA = {
             }
           ],
           "count": 4,
+          "det": "rms",
           "enabled": true,
           "mix": 100.0,
-          "out": 4.0,
+          "out": 14.699999809265137,
           "xo": [
             71.0,
             2000.0,
@@ -1290,8 +1319,9 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
-          "amt": 55.0,
+          "amt": 86.0,
           "enabled": true,
+          "post": true,
           "sens": 50.0
         },
         "ny": {
@@ -1369,10 +1399,13 @@ window.VC_SCHEMA = {
       "thr": -22.0
     },
     "deess": {
+      "att": 0.5,
       "enabled": true,
       "freq": 6500.0,
       "range": -6.0,
-      "thr": -24.0
+      "rel": 60.0,
+      "thr": -24.0,
+      "width": 1.0
     },
     "eq": {
       "bands": [
@@ -1488,6 +1521,7 @@ window.VC_SCHEMA = {
         }
       ],
       "count": 4,
+      "det": "peak",
       "enabled": false,
       "mix": 100.0,
       "out": 0.0,
@@ -1509,6 +1543,7 @@ window.VC_SCHEMA = {
     "nr": {
       "amt": 40.0,
       "enabled": true,
+      "post": false,
       "sens": 50.0
     },
     "ny": {
@@ -2890,17 +2925,29 @@ window.VC_SCHEMA = {
       ]
     },
     "deess": {
+      "att": [
+        0.10000000149011612,
+        300.0
+      ],
       "freq": [
         3000.0,
         12000.0
       ],
       "range": [
-        -20.0,
+        -24.0,
         0.0
+      ],
+      "rel": [
+        5.0,
+        500.0
       ],
       "thr": [
         -50.0,
         0.0
+      ],
+      "width": [
+        0.30000001192092896,
+        3.0
       ]
     },
     "eq": {},

@@ -8,15 +8,13 @@ pub type Inbox = Arc<Mutex<Option<ChainParams>>>;
 pub struct DspProcessor {
     chain: Chain,
     inbox: Inbox,
-    latency: usize,
 }
 
 impl DspProcessor {
     pub fn new(params: ChainParams, inbox: Inbox) -> Self {
         let mut chain = Chain::new(48_000.0);
         chain.set_params(&params);
-        let latency = chain.latency_samples();
-        Self { chain, inbox, latency }
+        Self { chain, inbox }
     }
 
     pub fn meters(&self) -> Arc<Meters> {
@@ -31,7 +29,6 @@ impl Processor for DspProcessor {
         } else {
             self.chain.reset();
         }
-        self.latency = self.chain.latency_samples();
     }
 
     fn process(&mut self, buf: &mut [f32]) {
@@ -39,13 +36,13 @@ impl Processor for DspProcessor {
         if let Ok(mut slot) = self.inbox.try_lock() {
             if let Some(p) = slot.take() {
                 self.chain.set_params(&p);
-                self.latency = self.chain.latency_samples();
             }
         }
         self.chain.process(buf);
     }
 
+    /// Follows the chain: switching the look-ahead limiter off takes its delay away.
     fn latency_samples(&self) -> usize {
-        self.latency
+        self.chain.latency_samples()
     }
 }

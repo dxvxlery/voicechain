@@ -40,20 +40,46 @@ fn ring_min(ring: &[f32], pos: usize, n: usize) -> f32 {
     }
 }
 
+/// The longest look-ahead; the rings are sized for it.
+pub const MAX_LOOKAHEAD_MS: f32 = 7.0;
+
+/// Longer look-ahead lets the gain fall more gently before a peak (fewer clipped-sounding
+/// transients) at the cost of that much extra latency. 5–7 ms is what mastering limiters use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lookahead {
     Off,
     HalfMs,
     OneMs,
+    ThreeMs,
+    FiveMs,
+    SevenMs,
 }
 
 impl Lookahead {
+    pub const ALL: [Lookahead; 6] =
+        [Lookahead::Off, Lookahead::HalfMs, Lookahead::OneMs, Lookahead::ThreeMs, Lookahead::FiveMs, Lookahead::SevenMs];
+
     pub fn ms(self) -> f32 {
         match self {
             Lookahead::Off => 0.0,
             Lookahead::HalfMs => 0.5,
             Lookahead::OneMs => 1.0,
+            Lookahead::ThreeMs => 3.0,
+            Lookahead::FiveMs => 5.0,
+            Lookahead::SevenMs => MAX_LOOKAHEAD_MS,
         }
+    }
+
+    /// The nearest available length to `ms`.
+    pub fn nearest(ms: f32) -> Lookahead {
+        let ms = if ms.is_finite() { ms } else { 0.0 };
+        Lookahead::ALL.into_iter().fold(Lookahead::Off, |best, la| {
+            if (la.ms() - ms).abs() < (best.ms() - ms).abs() {
+                la
+            } else {
+                best
+            }
+        })
     }
 }
 
@@ -124,7 +150,7 @@ impl Limiter {
     }
 
     fn capacity(&self) -> usize {
-        (self.sample_rate * 0.001).ceil() as usize + 2
+        (self.sample_rate * MAX_LOOKAHEAD_MS * 0.001).ceil() as usize + 2
     }
 
     fn wanted_look(&self) -> usize {

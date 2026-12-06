@@ -148,7 +148,7 @@ fn every_module_has_zero_latency() {
     eq.reset();
     check_zero_latency("eq_shaped", eq);
     check_zero_latency("compressor", Compressor::new(SR));
-    check_zero_latency("saturation", Saturation::new(SR));
+    // Saturation and the exciter run oversampled: a few samples of filter delay, see tests/aliasing.rs.
     check_zero_latency("limiter", Limiter::new(SR));
 }
 
@@ -353,11 +353,11 @@ fn fully_bypassed_chain_is_transparent() {
 }
 
 #[test]
-fn bypassed_lookahead_limiter_stays_aligned() {
+fn bypassed_lookahead_limiter_adds_no_delay() {
     let mut c = Chain::new(SR);
     let mut p = ChainParams::default();
     p.bypass = [true; STAGES];
-    p.limiter.lookahead = Lookahead::OneMs;
+    p.limiter.lookahead = Lookahead::SevenMs;
     c.set_params(&p);
     c.reset();
     let x = noise(SEC / 4, 0.3, 41);
@@ -365,12 +365,15 @@ fn bypassed_lookahead_limiter_stays_aligned() {
     for chunk in y.chunks_mut(100) {
         c.process(chunk);
     }
-    assert!(y[..48].iter().all(|v| *v == 0.0));
-    assert_eq!(&y[48..], &x[..x.len() - 48]);
+    assert_eq!(y, x);
+    assert_eq!(c.latency_samples(), 0);
 }
 
+/// Switching the look-ahead limiter off and on again: the delay goes and comes back, each
+/// time behind a 5 + 5 ms dip, and outside the dips the audio is exactly the input at the
+/// path's current delay (nothing stale is replayed, nothing is skipped silently).
 #[test]
-fn limiter_bypass_toggle_never_replays_stale_audio() {
+fn limiter_bypass_toggle_changes_the_delay_behind_a_dip() {
     let mut c = Chain::new(SR);
     let mut p = ChainParams::default();
     p.bypass = [true; STAGES];
@@ -380,18 +383,27 @@ fn limiter_bypass_toggle_never_replays_stale_audio() {
     c.reset();
     let x = noise(SEC, 0.3, 43);
     let mut y = x.clone();
+    let (off_at, on_at, dip) = (40 * 128, 120 * 128, 2 * 240 + 2);
     for (i, chunk) in y.chunks_mut(128).enumerate() {
-        if i == 40 || i == 120 {
-            p.bypass[Stage::Limiter as usize] = i == 40;
+        if i * 128 == off_at || i * 128 == on_at {
+            p.bypass[Stage::Limiter as usize] = i * 128 == off_at;
             c.set_params(&p);
         }
         c.process(chunk);
     }
-    let worst = y[48..]
-        .iter()
-        .zip(x.iter())
-        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
-    assert!(worst < 1e-6, "misaligned by {worst}");
+    let check = |from: usize, to: usize, delay: usize| {
+        let worst = (from..to).fold(0.0f32, |m, i| m.max((y[i] - x[i - delay]).abs()));
+        assert!(worst < 1e-6, "samples {from}..{to} off by {worst} at delay {delay}");
+    };
+    check(48, off_at, 48);
+    check(off_at + dip, on_at, 0);
+    check(on_at + dip, SEC, 48);
+    for (from, to) in [(off_at, off_at + dip), (on_at, on_at + dip)] {
+        let mid = (from + to) / 2;
+        assert!(y[mid - 2..mid + 2].iter().all(|v| v.abs() < 0.02), "no dip around {mid}");
+        let max_step = y[from..to].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(max_step < 0.7, "jump {max_step} inside the switch at {from}");
+    }
 }
 
 #[test]

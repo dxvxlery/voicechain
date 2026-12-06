@@ -13,6 +13,8 @@ const errText = e => (e && e.message) || String(e || 'Неизвестная о�
 const STAGE = { gate: 0, nr: 1, hpf: 2, deess: 3, eq: 4, comp: 5, sat: 6, lim: 7, mb: 8, breath: 9, lev: 10, res: 11, exc: 12, mic: 13, ny: 14 };
 const SAT_LABEL = { tape: 'Лента', tube: 'Лампа', hard: 'Жёсткая' };
 const EXC_LABEL = { tube: 'Лампа', tape: 'Лента' };
+const MB_DET_LABEL = { peak: 'По пикам', rms: 'По среднему' };
+const NR_POS_LABEL = { false: 'В начале', true: 'После сжатия' };
 
 // Typical coloration of popular microphones and rooms, as [type, Hz, dB at full strength, Q]. Approximate by design.
 const MIC_MODELS = {
@@ -47,7 +49,8 @@ const MODS = [
     proximity: P({ label: 'Близость', unit: '%' }) } },
   { id: 'nr', name: 'Шумодав', color: '#06b6d4', key: 'amt', desc: 'Одна ручка, как у NS1: сам находит гул, шипение и вентилятор и убирает их без задержки.', p: {
     amt: P({ label: 'Сила', unit: '%' }),
-    sens: P({ label: 'Чувствительность', unit: '%' }) } },
+    sens: P({ label: 'Чувствительность', unit: '%' }),
+    post: P({ label: 'Где стоит', choices: [false, true], labels: NR_POS_LABEL }) } },
   { id: 'gate', name: 'Гейт', color: '#22c55e', key: 'thr', desc: 'Глушит фон в паузах: клавиатуру, дыхание, шум комнаты. Стоит после шумодава, поэтому порог можно держать ниже.', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
     range: P({ label: 'Глубина', unit: 'дБ' }),
@@ -69,7 +72,10 @@ const MODS = [
   { id: 'deess', name: 'Де-эссер', color: '#a855f7', key: 'range', desc: 'Смягчает резкие «с», «ш», «щ».', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
     freq: P({ label: 'Частота', unit: 'Гц', log: 1 }),
-    range: P({ label: 'Глубина', unit: 'дБ' }) } },
+    range: P({ label: 'Глубина', unit: 'дБ' }),
+    width: P({ label: 'Ширина', unit: 'окт', fmt: v => v.toFixed(1) + ' окт' }),
+    att: P({ label: 'Атака', unit: 'мс', log: 1 }),
+    rel: P({ label: 'Релиз', unit: 'мс', log: 1 }) } },
   { id: 'eq', name: 'Эквалайзер', color: '#e5e5e5', desc: 'Тембр голоса. Тяни точки на графике или крути ручки выбранной полосы.' },
   { id: 'comp', name: 'Компрессор', color: '#f59e0b', key: 'thr', desc: 'Выравнивает громкость: тихие слова громче, громкие тише.', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
@@ -81,6 +87,7 @@ const MODS = [
     mix: P({ label: 'Микс', unit: '%' }) } },
   { id: 'mb', name: 'Мультибенд', color: '#ec4899', key: 'count', desc: 'Компрессор по полосам: прижимает гул, «бубнение» или резкие верха только тогда, когда они громче порога.', p: {
     count: P({ label: 'Полос', unit: '' }),
+    det: P({ label: 'Слушает', choices: ['peak', 'rms'], labels: MB_DET_LABEL }),
     mix: P({ label: 'Микс', unit: '%' }),
     out: P({ label: 'Выход', unit: 'дБ', signed: 1, bipolar: 1 }) } },
   { id: 'ny', name: 'Параллельная компрессия', color: '#fb7185', key: 'blend', desc: 'Сильно сжатая копия голоса с подъёмом низа и верха подмешивается под чистый голос: плотнее и «дороже», но без расплющивания.', p: {
@@ -101,7 +108,7 @@ const MODS = [
   { id: 'lim', name: 'Лимитер', color: '#ef4444', key: 'ceil', desc: 'Не даёт звуку перегрузиться — страховка на выходе.', p: {
     ceil: P({ label: 'Потолок', unit: 'дБ' }),
     rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
-    look: P({ label: 'Просмотр вперёд', choices: [0, 0.5, 1], unit: 'мс' }) } },
+    look: P({ label: 'Просмотр вперёд', choices: [0, 0.5, 1, 3, 5, 7], unit: 'мс' }) } },
 ];
 const M = Object.fromEntries(MODS.map(m => [m.id, m]));
 const EQC = ['#60a5fa', '#f472b6', '#facc15', '#a78bfa'];
@@ -171,24 +178,40 @@ let SR = 48000;
 function coef(type, f, g, q) {
   const A = 10 ** (g / 40), w = 2 * Math.PI * f / SR, cs = Math.cos(w), sn = Math.sin(w), al = sn / (2 * q); let b0, b1, b2, a0, a1, a2;
   if (type === 'pk') { const m = w >= 0.15 && matchedBell(w, q, A); if (m) return m; b0 = 1 + al * A; b1 = -2 * cs; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cs; a2 = 1 - al / A; }
-  else { const sA = 2 * Math.sqrt(A) * al;
+  else { const m = w >= 0.15 && matchedShelf(type === 'hs', w, q, A); if (m) return m; const sA = 2 * Math.sqrt(A) * al;
     if (type === 'ls') { b0 = A * ((A + 1) - (A - 1) * cs + sA); b1 = 2 * A * ((A - 1) - (A + 1) * cs); b2 = A * ((A + 1) - (A - 1) * cs - sA); a0 = (A + 1) + (A - 1) * cs + sA; a1 = -2 * ((A - 1) + (A + 1) * cs); a2 = (A + 1) + (A - 1) * cs - sA; }
     else { b0 = A * ((A + 1) + (A - 1) * cs + sA); b1 = -2 * A * ((A - 1) + (A + 1) * cs); b2 = A * ((A + 1) + (A - 1) * cs - sA); a0 = (A + 1) - (A - 1) * cs + sA; a1 = 2 * ((A - 1) - (A + 1) * cs); a2 = (A + 1) - (A - 1) * cs - sA; } }
   return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
 }
 // The DSP's bell above ~1 kHz (dsp/util.rs peaking_matched, Vicanek 2016): keeps the analog width near Nyquist.
+function iiPoles(wp, z) {
+  const e = Math.exp(-z * wp);
+  return [z <= 1 ? -2 * e * Math.cos(Math.sqrt(1 - z * z) * wp) : -2 * e * Math.cosh(Math.sqrt(z * z - 1) * wp), e * e];
+}
+function zerosFromSquared(B0, B1, B2, a1, a2) {
+  if (!(B0 >= 0 && B1 >= 0)) return null;
+  const W = 0.5 * (Math.sqrt(B0) + Math.sqrt(B1)), d = W * W + B2;
+  if (!(d >= 0)) return null;
+  const b0 = 0.5 * (W + Math.sqrt(d));
+  return b0 > 0 ? [b0, 0.5 * (Math.sqrt(B0) - Math.sqrt(B1)), -B2 / (4 * b0), a1, a2] : null;
+}
 function matchedBell(w0, q, A) {
-  const g2 = A ** 4, z = 1 / (2 * q * A), e = Math.exp(-z * w0);
-  const a1 = z <= 1 ? -2 * e * Math.cos(Math.sqrt(1 - z * z) * w0) : -2 * e * Math.cosh(Math.sqrt(z * z - 1) * w0), a2 = e * e;
+  const g2 = A ** 4, [a1, a2] = iiPoles(w0, 1 / (2 * q * A));
   const A0 = (1 + a1 + a2) ** 2, A1 = (1 - a1 + a2) ** 2, A2 = -4 * a2;
   const p1 = Math.sin(w0 / 2) ** 2, p0 = 1 - p1, p2 = 4 * p0 * p1;
   const r1 = (A0 * p0 + A1 * p1 + A2 * p2) * g2, r2 = (-A0 + A1 + 4 * (p0 - p1) * A2) * g2;
   const B2 = (r1 - r2 * p1 - A0) / (4 * p1 * p1), B1 = r2 + A0 + 4 * (p1 - p0) * B2;
-  if (!(B1 >= 0)) return null;
-  const W = 0.5 * (Math.sqrt(A0) + Math.sqrt(B1)), d = W * W + B2;
-  if (!(d >= 0)) return null;
-  const b0 = 0.5 * (W + Math.sqrt(d));
-  return b0 > 0 ? [b0, 0.5 * (Math.sqrt(A0) - Math.sqrt(B1)), -B2 / (4 * b0), a1, a2] : null;
+  return zerosFromSquared(A0, B1, B2, a1, a2);
+}
+// The DSP's shelf above ~1 kHz (dsp/util.rs shelf_matched): same limits, same three matched points.
+function matchedShelf(high, w0, q, A) {
+  const s = Math.sqrt(A), wp = high ? w0 * s : w0 / s, wz = high ? w0 / s : w0 * s;
+  if (q > 2 || wp > 2.6) return null;
+  const an = w => { const x2 = (w / w0) ** 2, k = A * x2 / (q * q), n = (1 - A * x2) ** 2 + k, d = (A - x2) ** 2 + k; return A * A * (high ? n / d : d / n); };
+  const [a1, a2] = iiPoles(wp, 1 / (2 * q)), c0 = (1 + a1 + a2) ** 2, c1 = (1 - a1 + a2) ** 2, c2 = -4 * a2;
+  const B0 = an(0) * c0, B1 = an(Math.PI) * c1, wm = Math.min(wz, 2.6);
+  const p1 = Math.sin(wm / 2) ** 2, p0 = 1 - p1, p2 = 4 * p0 * p1;
+  return zerosFromSquared(B0, B1, (an(wm) * (c0 * p0 + c1 * p1 + c2 * p2) - B0 * p0 - B1 * p1) / p2, a1, a2);
 }
 function magDb([b0, b1, b2, a1, a2], f) {
   const w = 2 * Math.PI * f / SR, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
@@ -214,6 +237,7 @@ const live = () => !C.bypass;
 function onMeters(m) {
   S.m = m; S.lastMeters = performance.now();
   if (m.sampleRate) SR = m.sampleRate;
+  trackDropouts(m);
   const gr = m.gainReduction || [];
   MODS.forEach(md => { S.g[md.id] = -Math.abs(+gr[STAGE[md.id]] || 0); });
   // The leveler both raises and lowers: its "reduction" is negative while it raises the voice.
@@ -296,6 +320,7 @@ function applyChain(ch) {
   if (!ch) return;
   baseChain = clone(ch);
   if (!!ch.post_tone !== postTone) { postTone = !!ch.post_tone; if ($('#chain').childElementCount) rebuildChain(); }
+  if (ch.nr && !!ch.nr.post !== !!M.nr.p.post.v) { M.nr.p.post.v = !!ch.nr.post; if ($('#chain').childElementCount) rebuildChain(); }
   MODS.forEach(m => {
     const s = ch[m.id]; if (!s) return;
     m.on = s.enabled !== false;
@@ -520,44 +545,110 @@ function updMacroAct() {
 }
 
 // ---------- detailed view: chain tiles + editor ----------
-// Two rows in processing order: the clean-up first, then tone and loudness. The signal runs on from the end of the first row.
-// Soft hyphens let long names break onto a second line in narrow windows.
-const TILE_NAME = { mic: 'Микрофон и комната', nr: 'Шумо­дав', lev: 'Авто­громкость', res: 'Анти­резонанс', eq: 'Эквали­зер', comp: 'Компрес­сор', mb: 'Мульти­бенд', ny: 'Парал­лельное сжатие', sat: 'Сату­рация' };
-const chainRows = () => postTone
-  ? [{ label: 'Очистка', ids: ['hpf', 'mic', 'nr', 'gate', 'breath', 'lev', 'res'] }, { label: 'Плотность и тембр', ids: ['comp', 'mb', 'ny', 'eq', 'deess', 'exc', 'sat', 'lim'] }]
-  : [{ label: 'Очистка', ids: ['hpf', 'mic', 'nr', 'gate', 'breath', 'lev', 'res', 'deess'] }, { label: 'Тембр', ids: ['eq', 'comp', 'mb', 'ny', 'exc', 'sat', 'lim'] }];
-function rebuildChain() { $('#chain').innerHTML = ''; buildChain(); updTiles(); updTileAct(); }
+// Two groups in processing order: the clean-up first, then tone and loudness.
+// The denoiser can also run after the compressors (nr.post): then it sits right after «Воздух».
+const chainRows = () => {
+  const rows = postTone
+    ? [{ label: 'Очистка', ids: ['hpf', 'mic', 'nr', 'gate', 'breath', 'lev', 'res'] }, { label: 'Плотность и тембр', ids: ['comp', 'mb', 'ny', 'eq', 'deess', 'exc', 'sat', 'lim'] }]
+    : [{ label: 'Очистка', ids: ['hpf', 'mic', 'nr', 'gate', 'breath', 'lev', 'res', 'deess'] }, { label: 'Тембр', ids: ['eq', 'comp', 'mb', 'ny', 'exc', 'sat', 'lim'] }];
+  if (M.nr.p.post.v) { rows[0].ids = rows[0].ids.filter(id => id !== 'nr'); rows[1].ids.splice(rows[1].ids.indexOf('exc') + 1, 0, 'nr'); }
+  return rows;
+};
+function setPostTone(want) {
+  if (want === postTone) return;
+  postTone = want; rebuildChain(); if (!$('#view-detail').hidden) renderEditor();
+  VC.setPostTone(want).then(ch => { quietState(); if (ch) baseChain = clone(ch); setPresetName(''); setDirty(true); })
+    .catch(e => { toast(errText(e)); postTone = !want; rebuildChain(); if (!$('#view-detail').hidden) renderEditor(); });
+}
+
+// ---------- signal path: the chain as a vertical rack in processing order ----------
+// A module is "in the rack" while it is on or the user has not removed it. Removing turns it off and hides it;
+// ⏻ only bypasses it, so it stays in the list. The engine knows only on/off: the removed set lives in the UI.
+const RACK_KEY = 'vc.rack.removed';
+const rackRemoved = new Set((() => { try { return JSON.parse(localStorage.getItem(RACK_KEY)) || []; } catch { return []; } })());
+const saveRack = () => { try { localStorage.setItem(RACK_KEY, JSON.stringify([...rackRemoved])); } catch { /* private mode */ } };
+const inRack = m => m.on || !rackRemoved.has(m.id);
+const rackSig = () => chainRows().map(r => r.ids.filter(id => inRack(M[id])).join(',')).join('|');
+let rackKey = '', rackReady = false;
+const ICON_POWER = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 2v6"/><path d="M4.6 4.6a5 5 0 1 0 6.8 0"/></svg>';
+const ICON_X = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
+const ICON_PLUS = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>';
+function rebuildChain() { rackKey = ''; updTiles(); updTileAct(); }
 function buildChain() {
-  const box = $('#chain'); let n = 0;
-  const bar = document.createElement('div'); bar.className = 'ch-order';
-  bar.innerHTML = `<span>Эквалайзер и де-эссер</span><div class="seg" title="После компрессии — как в эфирной стойке: подъём низа и воздух не выравниваются мультибендом, де-эссер ловит то, что добавили EQ и сжатие"><button data-v="0">до компрессии</button><button data-v="1">после компрессии</button></div><span class="ch-order-h">${postTone ? 'как в эфирной стойке: тембр не выравнивается сжатием' : 'классический порядок: сначала чистим тембр, потом сжимаем'}</span>`;
-  bar.querySelectorAll('button').forEach(b => {
-    b.classList.toggle('on', (b.dataset.v === '1') === postTone);
-    b.onclick = () => {
-      const want = b.dataset.v === '1'; if (want === postTone) return;
-      postTone = want; rebuildChain();
-      VC.setPostTone(want).then(ch => { quietState(); if (ch) baseChain = clone(ch); setPresetName(''); setDirty(true); }).catch(e => { toast(errText(e)); postTone = !want; rebuildChain(); });
-    };
-  });
-  box.appendChild(bar);
-  chainRows().forEach((row, r) => {
-    const el = document.createElement('div'); el.className = 'ch-row';
-    el.innerHTML = `<div class="ch-l"><span>${esc(row.label)}</span></div><div class="ch-tiles"></div>`;
-    const tiles = el.lastChild;
-    tiles.style.gridTemplateColumns = `repeat(${row.ids.length},minmax(0,1fr)) ${r === 0 ? '30px' : '56px'}`;
-    row.ids.forEach(id => {
-      const m = M[id], t = document.createElement('div'); n++;
-      t.className = 'tile'; t.style.setProperty('--c', m.color); t.dataset.id = m.id;
-      t.innerHTML = `<div class="t-top"><span class="t-n">${String(n).padStart(2, '0')}</span><button class="pw" title="Включить / выключить"></button></div><div class="t-name" title="${esc(m.name)}">${esc(TILE_NAME[id] || m.name)}</div><div class="t-val"></div><div class="t-act"><i></i></div>`;
-      t.onclick = () => { if (selMod !== m.id) clearSolo(); selMod = m.id; renderEditor(); updTiles(); };
-      t.querySelector('.pw').onclick = e => { e.stopPropagation(); m.on = !m.on; if (!m.on) setSolo(m.id, null); sendOn(m.id); edited(m.id); };
-      tiles.appendChild(t);
+  // A module a preset switched on is back in the rack for good, so bypassing it later keeps it visible.
+  // Not before init has loaded the real chain: the built-in defaults would undo the user's removals.
+  if (rackReady) {
+    let changed = false;
+    MODS.forEach(m => { if (m.on && rackRemoved.delete(m.id)) changed = true; });
+    if (changed) saveRack();
+  }
+  rackKey = rackSig();
+  const box = $('#chain'); box.innerHTML = '';
+  chainRows().forEach(row => {
+    const ids = row.ids.filter(id => inRack(M[id]));
+    const g = document.createElement('div'); g.className = 'rk-g';
+    g.innerHTML = `<span>${esc(row.label)}</span><button class="rk-plus" title="Добавить в «${esc(row.label)}»">${ICON_PLUS}</button>`;
+    g.lastChild.onclick = () => openPicker(row.label);
+    box.appendChild(g);
+    if (!ids.length) { const e = document.createElement('button'); e.className = 'rk-empty'; e.textContent = 'пусто · добавить'; e.onclick = () => openPicker(row.label); box.appendChild(e); }
+    ids.forEach(id => {
+      const m = M[id], r = document.createElement('div');
+      r.className = 'rk'; r.dataset.id = id; r.style.setProperty('--c', m.color);
+      r.innerHTML = `<button class="rk-main" title="${esc(m.desc)}"><i class="rk-dot"></i><span class="rk-n"><span>${esc(m.name)}</span><span class="rk-act"><i></i></span></span><span class="rk-v"></span></button><button class="rk-pw">${ICON_POWER}</button><button class="rk-x" title="Убрать из цепочки: ${esc(m.name)}">${ICON_X}</button>`;
+      r.querySelector('.rk-main').onclick = () => selectModule(id);
+      r.querySelector('.rk-pw').onclick = () => { m.on = !m.on; if (!m.on) setSolo(m.id, null); sendOn(m.id); edited(m.id); };
+      r.querySelector('.rk-x').onclick = () => removeModule(id);
+      box.appendChild(r);
     });
-    if (r === 0) { const nx = document.createElement('div'); nx.className = 'ch-next'; nx.title = 'Дальше по цепочке — вторая строка'; nx.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5.5a2 2 0 0 0 2 2h8M10 7.5l3 3-3 3"/></svg>'; tiles.appendChild(nx); }
-    else { const out = document.createElement('div'); out.className = 'ch-next out'; out.title = 'Выход: наушники и виртуальный кабель'; out.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h9M8.5 5l3 3-3 3M13.5 3.5v9"/></svg><span>Выход</span>'; tiles.appendChild(out); }
-    box.appendChild(el);
   });
 }
+function selectModule(id) {
+  if (selMod !== id) clearSolo();
+  selMod = id;
+  if ($('#view-detail').hidden) setView('detail'); else { renderEditor(); updTiles(); }
+}
+function removeModule(id) {
+  const m = M[id];
+  rackRemoved.add(id); saveRack();
+  if (selMod === id) {
+    const next = chainRows().flatMap(r => r.ids).find(x => x !== id && inRack(M[x]));
+    if (next) { clearSolo(); selMod = next; }
+  }
+  if (m.on) { m.on = false; setSolo(id, null); sendOn(id); edited(id); } else updTiles();
+  if (!$('#view-detail').hidden) renderEditor();
+  toast(m.name + ' убран из цепочки. Вернуть — «Добавить модуль»');
+}
+function addModule(id) {
+  const m = M[id];
+  rackRemoved.delete(id); saveRack(); closePicker();
+  if (!m.on) { m.on = true; sendOn(id); edited(id); }
+  selectModule(id);
+}
+
+let pkGroup = null;
+function openPicker(group) { pkGroup = group || null; renderPicker(); $('#pk').hidden = false; }
+function closePicker() { $('#pk').hidden = true; }
+function renderPicker() {
+  const rows = chainRows();
+  $('#pkF').innerHTML = [null, ...rows.map(r => r.label)].map(g => `<button data-g="${esc(g || '')}" class="${g === pkGroup ? 'on' : ''}">${esc(g || 'Все')}</button>`).join('');
+  const list = rows.filter(r => !pkGroup || r.label === pkGroup).flatMap(r => r.ids).map(id => M[id]);
+  list.sort((a, b) => inRack(a) - inRack(b));
+  $('#pkL').innerHTML = list.map(m => `<div class="pk-i" style="--c:${m.color}"><i></i><div><b>${esc(m.name)}</b><span>${esc(m.desc)}</span></div>${inRack(m) ? '<span class="pk-in">уже в цепочке</span>' : `<button class="btn sm primary" data-add="${m.id}">Добавить</button>`}</div>`).join('');
+}
+$('#pkF').onclick = e => { const b = e.target.closest('button'); if (b) { pkGroup = b.dataset.g || null; renderPicker(); } };
+$('#pkL').onclick = e => { const b = e.target.closest('[data-add]'); if (b) addModule(b.dataset.add); };
+$('#pkX').onclick = closePicker;
+$('#pk').onclick = e => { if (e.target.id === 'pk') closePicker(); };
+$('#rkAdd').onclick = () => openPicker();
+
+function openSettings(sec) { stTab(sec || 'dev'); $('#st').hidden = false; }
+function stTab(s) { $$('#stNav button').forEach(b => b.classList.toggle('on', b.dataset.s === s)); $$('.st-p').forEach(p => p.hidden = p.dataset.s !== s); }
+$('#stNav').onclick = e => { const b = e.target.closest('button'); if (b) stTab(b.dataset.s); };
+$('#stX').onclick = () => { $('#st').hidden = true; };
+$('#st').onclick = e => { if (e.target.id === 'st') $('#st').hidden = true; };
+$('#setBtn').onclick = () => openSettings('dev');
+$('#latChip').onclick = () => openSettings('lat');
+$('#cbHow').onclick = () => openSettings('dev');
 const tileVal = m => m.id === 'eq' ? m.bands.filter(b => b.on && Math.abs(b.p.g.v) >= 0.1).length + ' из 4 полос'
   : m.id === 'mb' ? mbCount() + (mbCount() === 4 ? ' полосы' : ' полос')
   : m.id === 'res' ? bandsWord(resOnCount())
@@ -567,15 +658,26 @@ const micActive = () => M.mic.p.model.v !== 'none' || M.mic.p.room.v !== 'neutra
 const bandsWord = n => n === 0 ? 'нет полос' : n + (n === 1 ? ' полоса' : n < 5 ? ' полосы' : ' полос');
 // How full the activity bar under a tile is, in dB of action for a full bar.
 const TILE_FULL = { breath: 20, lev: 12, res: 12, ny: 18 };
-function updTiles() { $$('.tile').forEach(t => { const m = M[t.dataset.id]; t.classList.toggle('sel', m.id === selMod); t.classList.toggle('off', !m.on); t.querySelector('.t-val').textContent = m.on ? tileVal(m) : 'выключен'; }); }
+function updTiles() {
+  if (rackSig() !== rackKey) buildChain();
+  const detail = !$('#view-detail').hidden;
+  let n = 0, off = 0;
+  $$('.rk').forEach(t => {
+    const m = M[t.dataset.id]; n++; if (!m.on) off++;
+    t.classList.toggle('sel', detail && m.id === selMod); t.classList.toggle('off', !m.on);
+    t.querySelector('.rk-v').textContent = m.on ? tileVal(m) : 'в обходе';
+    t.querySelector('.rk-pw').title = (m.on ? 'В обход: ' : 'Вернуть в работу: ') + m.name;
+  });
+  $('#rkCount').textContent = n + ' из ' + MODS.length + (off ? ' · ' + off + ' в обходе' : '');
+}
 function updTileAct() {
-  $$('.tile').forEach(t => {
+  $$('.rk').forEach(t => {
     const m = M[t.dataset.id]; let a = Math.abs(S.gs[m.id] || 0) / (TILE_FULL[m.id] || 24);
     if (!m.on || !live()) a = 0; else if (m.id === 'eq') a = Math.max(0, ...m.bands.map(b => b.on ? Math.abs(b.p.g.v) : 0)) / 12; else if (m.id === 'hpf') a = 0.25; else if (m.id === 'sat') a = m.p.drive.v / 100;
     else if (m.id === 'exc') a = m.p.mix.v / 100 * (0.4 + 0.6 * m.p.drive.v / 100);
     else if (m.id === 'mic') a = micActive() ? 0.15 + 0.35 * m.p.strength.v / 100 : 0;
     else if (m.id === 'ny') a = a * m.p.blend.v / 100 * 2;
-    t.querySelector('.t-act i').style.width = clamp(a, 0, 1) * 100 + '%';
+    t.querySelector('.rk-act i').style.width = clamp(a, 0, 1) * 100 + '%';
   });
 }
 
@@ -583,10 +685,13 @@ let EK = [], edCv = null;
 const modLat = m => m.id === 'lim' && m.on ? m.p.look.v : 0;
 function renderEditor() {
   const m = M[selMod], ed = $('#ed'); ed.style.setProperty('--c', m.color);
-  ed.innerHTML = `<div class="ed-h"><div class="ed-tl"><i></i><b>${esc(m.name)}</b><span class="chip-s" id="edLat"></span><button class="solo-chip" id="edSolo" hidden title="Выключить соло"></button></div><div class="ed-d">${esc(m.desc)}</div><div class="ed-r"><button class="btn sm" id="edReset">Сбросить</button><button class="sw" id="edOn" title="Включить / выключить"></button></div></div>
+  ed.innerHTML = `<div class="ed-h"><div class="ed-tl"><i></i><b>${esc(m.name)}</b><span class="chip-s" id="edLat"></span><button class="solo-chip" id="edSolo" hidden title="Выключить соло"></button></div><div class="ed-d">${esc(m.desc)}</div><div class="ed-r">${m.id === 'eq' || m.id === 'deess' ? '<div class="seg" id="edOrd" title="После компрессии — как в эфирной стойке: подъём низа и воздух не выравниваются мультибендом, де-эссер ловит то, что добавили EQ и сжатие. Меняет место эквалайзера и де-эссера вместе"><button data-v="0">до сжатия</button><button data-v="1">после сжатия</button></div>' : ''}<button class="btn sm" id="edReset">Сбросить</button><button class="btn sm" id="edRm" title="Выключить и убрать из списка слева">Убрать</button><button class="sw" id="edOn" title="Включить / в обход"></button></div></div>
     <div class="ed-b"><div class="ed-v"><canvas id="edCv"></canvas><div class="ed-hint">${esc(VIZ[m.id].hint)}</div></div><div class="ed-p" id="edP"></div></div>`;
   $('#edOn').onclick = () => { m.on = !m.on; if (!m.on) setSolo(m.id, null); sendOn(m.id); edited(m.id); };
   $('#edSolo').onclick = () => setSolo(m.id, null);
+  $('#edRm').onclick = () => removeModule(m.id);
+  const ord = $('#edOrd');
+  if (ord) ord.querySelectorAll('button').forEach(b => { b.classList.toggle('on', (b.dataset.v === '1') === postTone); b.onclick = () => setPostTone(b.dataset.v === '1'); });
   $('#edReset').onclick = () => {
     if (m.p) Object.values(m.p).forEach(p => p.v = p.def);
     if (m.bands) m.bands.forEach(b => { b.on = true; Object.values(b.p).forEach(p => p.v = p.def); });
@@ -666,6 +771,9 @@ function buildParams() {
     });
     cs.el.querySelectorAll('button').forEach(b => b.textContent = b.textContent.trim());
     box.appendChild(cs.el); EK.push(cs);
+    const ds = segCtl(m.p.det, () => { sendParam('mb', 'det'); edited('mb'); });
+    ds.el.title = 'По пикам — жмёт на каждый всплеск. По среднему (RMS) — следит за общей громкостью полосы, как эфирные мультибенды; короткие пики оставляет лимитеру.';
+    box.appendChild(ds.el); EK.push(ds);
     const gg = document.createElement('div'); gg.className = 'kgrid';
     ['mix', 'out'].forEach(k => { const kn = knob(m.p[k], { size: 56, color: m.color, onInput: () => { sendParam('mb', k); edited('mb'); } }); gg.appendChild(kn.el); EK.push(kn); });
     box.appendChild(gg);
@@ -728,7 +836,7 @@ function buildParams() {
   }
   box.appendChild(g);
   Object.entries(m.p).forEach(([k, p]) => {
-    const ch = () => { sendParam(m.id, k); edited(m.id); };
+    const ch = () => { sendParam(m.id, k); edited(m.id); if (m.id === 'nr' && k === 'post') rebuildChain(); };
     if (p.choices) { const s = segCtl(p, ch); box.appendChild(s.el); EK.push(s); }
     else { const kn = knob(p, { size: 64, color: m.color, onInput: ch }); g.appendChild(kn.el); EK.push(kn); }
   });
@@ -757,6 +865,7 @@ function saveModulePreset(m, name) {
 function updEditor() {
   const m = M[selMod]; if (!$('#edOn')) return;
   $('#edOn').classList.toggle('on', m.on); $('#ed').classList.toggle('off', !m.on);
+  $('#edRm').hidden = !inRack(m);
   $('#edLat').textContent = modLat(m) + ' мс задержки';
   EK.forEach(k => k.update());
   $$('.mpc[data-n]').forEach(b => b.classList.toggle('on', m.on && (mpActive[m.id] === b.dataset.n || (!mpActive[m.id] && mpMatch(m, b.dataset.n)))));
@@ -906,7 +1015,7 @@ const VIZ = {
       tag(c, x + 12, y - 12, fmt(m.p.freq) + ' · ' + m.p.slope.v + ' дБ/окт', m.on ? m.color : '#707070'); },
     down: () => true, move(x, y, w) { M.hpf.p.freq.v = clamp(xf(x, w), 20, 300); }, keys: ['freq'] },
   deess: { hint: 'Фиолетовая полоса — где живут «с» и «ш». Тяни её по частоте.', cursor: 'ew-resize',
-    draw(c, w, h) { const m = M.deess, f = m.p.freq.v, x1 = fx(f / 1.5, w), x2 = fx(f * 1.5, w), gw = w - 28;
+    draw(c, w, h) { const m = M.deess, f = m.p.freq.v, hw = 2 ** (m.p.width.v / 2), x1 = fx(f / hw, w), x2 = fx(f * hw, w), gw = w - 28;
       c.fillStyle = hexA(m.color, .1); c.fillRect(x1, 0, x2 - x1, h); gridF(c, w, h); gridDb(c, w, [-20, -40, -60, -80], specY(h), ' дБ'); drawSpectrum(c, w, h);
       line(c, [[fx(f, w), 0], [fx(f, w), h]], hexA(m.color, .7), 1, [3, 3]);
       tag(c, fx(f, w) + 8, 14, 'Шипящие · ' + fmt(m.p.freq), m.on ? m.color : '#707070');
@@ -1409,13 +1518,17 @@ function updLatency() {
   $('#asioActs').hidden = !live;
   if (live) $('#asioFmt').textContent = (fixed ? 'буфер ' + buf + ' задаётся в панели драйвера · ' : buf !== ST.bufferFrames ? 'драйвер выбрал буфер ' + buf + ' · ' : '') + +(ASIO.sampleRate / 1000).toFixed(1) + ' кГц';
   if (!m || !running) {
-    ['#latN', '#lIn', '#lPr', '#lOut'].forEach(s => $(s).textContent = '—');
-    ['#lbIn', '#lbPr', '#lbOut'].forEach(s => $(s).style.width = '0');
-    $('#latBox').className = 'lat-n';
+    ['#latN', '#lIn', '#lPr', '#lOut', '#latChipN'].forEach(s => $(s).textContent = '—');
+    ['#lbIn', '#lbPr', '#lbOut', '#lcIn', '#lcPr', '#lcOut'].forEach(s => $(s).style.width = '0');
+    $('#latBox').className = 'lat-n'; $('#latChipN').className = '';
     return;
   }
   const i = fin(m.latencyInMs, 0), pr = fin(m.latencyProcessMs, 0), o = fin(m.latencyOutMs, 0), tot = i + pr + o, sc = v => clamp(v / 25 * 100, 0, 100) + '%';
-  $('#latN').textContent = tot.toFixed(1); $('#latBox').className = 'lat-n' + (tot < 10 ? '' : tot < 20 ? ' mid' : ' slow');
+  const speed = tot < 10 ? '' : tot < 20 ? 'mid' : 'slow';
+  $('#latN').textContent = tot.toFixed(1); $('#latBox').className = 'lat-n' + (speed ? ' ' + speed : '');
+  $('#latChipN').textContent = tot.toFixed(1).replace('.', ',') + ' мс'; $('#latChipN').className = speed;
+  const part = v => tot > 0 ? v / tot * 100 + '%' : '0';
+  $('#lcIn').style.width = part(i); $('#lcPr').style.width = part(pr); $('#lcOut').style.width = part(o);
   $('#lbIn').style.width = sc(i); $('#lbPr').style.width = pr > 0 ? sc(pr) : '0'; $('#lbOut').style.width = sc(o);
   $('#lIn').textContent = i.toFixed(1) + ' мс'; $('#lPr').textContent = pr.toFixed(1) + ' мс'; $('#lOut').textContent = o.toFixed(1) + ' мс';
   if (m.cableLatencyMs > 0) $('#cbNote').textContent = 'В виртуальный кабель звук уходит с запасом ~' + Math.round(m.cableLatencyMs) + ' мс, чтобы Discord не ловил треск. На то, как ты слышишь себя, это не влияет.';
@@ -1488,9 +1601,13 @@ function renderDevices() {
 
   const missing = !cable && !ST.cableId && !cableManual;
   $('#cbCard').classList.toggle('missing', missing);
-  $$('#cbCard .cb-ok').forEach(e => e.hidden = missing);
-  $$('#cbCard .cb-miss').forEach(e => e.hidden = !missing);
+  $$('.cb-ok').forEach(e => e.hidden = missing);
+  $$('.cb-miss').forEach(e => e.hidden = !missing);
   $('#cbOn').disabled = missing;
+  // The selects live in Settings; the sidebar only names what is chosen.
+  const chosen = sel => { const o = $(sel).selectedOptions[0]; return o ? o.textContent.replace(/^По умолчанию в Windows — /, '') : ''; };
+  $('#inName').textContent = chosen('#inDev'); $('#inName').title = $('#inName').textContent;
+  $('#hpName').textContent = chosen('#hpDev'); $('#hpName').title = $('#hpName').textContent;
   updOutputs();
 }
 function updOutputs() {
@@ -1548,6 +1665,19 @@ const ICON_MUTE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" st
 function renderBanners() {
   const box = $('#banners'); let h = '';
   if (C.cableMuted) h += `<div class="mutebar">${ICON_MUTE}Заглушено для Discord<span>— в кабель идёт тишина, в наушниках слышно как обычно</span><button class="btn sm" data-act="unmute">Включить звук</button></div>`;
+  const dz = dropoutAdvice();
+  if (dz) {
+    const pct = v => Math.round(v * 100) + ' %';
+    const why = dz.slow
+      ? `Обработка не успевает: самый медленный буфер занял ${pct(XR.peak)} отведённого ему времени.`
+      : `Звуковое устройство не успевает с буфером ${dz.buf} сэмплов.`;
+    const fix = dz.next
+      ? `Буфер ${dz.next} добавит около ${dz.extraMs.toFixed(1)} мс задержки, зато звук пойдёт без щелчков.`
+      : dz.shared ? 'В общем режиме размер буфера выбирает Windows — попробуй монопольный режим или ASIO.'
+      : dz.slow ? 'Выключи модули, которые сейчас не нужны, или закрой тяжёлые программы.'
+      : 'Буфер уже самый большой — закрой тяжёлые программы или обнови драйвер звуковой карты.';
+    h += `<div class="bn warn"><div class="bi">${ICON_ERR}</div><div><b>Звук прерывается — слышны щелчки</b><p>${why} ${fix}</p>${dz.next ? `<div class="acts"><button class="btn sm primary" data-act="bufup" data-b="${dz.next}">Увеличить буфер до ${dz.next}</button></div>` : ''}</div><button class="x" data-act="hidedrop" title="Скрыть на минуту">✕</button></div>`;
+  }
   if (!running && engineMsg) h += `<div class="bn err"><div class="bi">${ICON_ERR}</div><div><b>Звук остановлен</b><p>${esc(engineMsg)}</p><div class="acts"><button class="btn sm primary" data-act="retry">Повторить</button><button class="btn sm" data-act="device">Выбрать другое устройство</button></div></div><button class="x" data-act="hide" title="Скрыть">✕</button></div>`;
   box.innerHTML = h;
 }
@@ -1556,8 +1686,10 @@ $('#banners').onclick = e => {
   const a = b.dataset.act;
   if (a === 'unmute') { C.cableMuted = false; renderBanners(); VC.setControl('cable_muted', false).catch(er => toast(errText(er))); }
   else if (a === 'retry') applyAudio();
-  else if (a === 'device') { $('#inDev').focus(); }
+  else if (a === 'device') { openSettings('dev'); $('#inDev').focus(); }
   else if (a === 'hide') { engineMsg = null; renderBanners(); }
+  else if (a === 'hidedrop') { XR.hideUntil = performance.now() + 60000; renderBanners(); }
+  else if (a === 'bufup') { ST.bufferFrames = +b.dataset.b; XR.times = []; renderBanners(); updLatency(); applyAudio(); }
 };
 function showEngine(st) {
   running = !!(st && st.running);
@@ -1572,8 +1704,37 @@ function updStatusBar() {
   const m = S.m, fresh = m && performance.now() - S.lastMeters < 1500;
   $('#sbRate').textContent = fresh && m.sampleRate ? +(m.sampleRate / 1000).toFixed(1) + ' кГц' : '';
   $('#sbBuf').textContent = fresh && m.periodFrames ? 'буфер ' + m.periodFrames : '';
-  $('#sbCpu').textContent = fresh ? 'нагрузка ' + (fin(m.callbackLoad, 0) * 100).toFixed(1) + ' %' : '';
-  $('#sbX').textContent = fresh ? 'сбоев ' + (m.xruns || 0) : '';
+  const pct = v => Math.round(fin(v, 0) * 100) + ' %', n = XR.times.length;
+  $('#sbCpu').className = fresh && XR.peak >= 0.9 ? 'bad' : fresh && XR.peak >= 0.6 ? 'warn' : '';
+  $('#sbCpu').textContent = fresh ? 'нагрузка ' + pct(m.callbackLoad) + ' · пик ' + pct(XR.peak) : '';
+  $('#sbCpu').title = fresh ? 'Какая доля времени каждого буфера уходит на обработку. Пик около 100 % — звук начнёт прерываться.' : '';
+  $('#sbX').className = fresh && n ? 'bad' : '';
+  $('#sbX').textContent = fresh ? (n ? 'сбоев за минуту: ' + n : 'без сбоев') : '';
+  $('#sbX').title = fresh ? 'Сбой — пропуск звука, слышен как щелчок. Всего с запуска: ' + (m.xruns || 0) : '';
+  const key = JSON.stringify(dropoutAdvice());
+  if (key !== XR.key) { XR.key = key; renderBanners(); }
+}
+
+// ---------- dropouts: slow callbacks and xruns ----------
+// The average load hides the single slow buffer that clicks, so the status bar shows the worst
+// callback of the last two seconds, and the xrun counter becomes "how many in the last minute".
+const XR = { last: null, times: [], peak: 0, peakT: 0, hideUntil: 0, key: '' };
+function trackDropouts(m) {
+  const now = performance.now(), total = m.xruns || 0;
+  if (XR.last === null || total < XR.last) XR.last = total;
+  for (let k = XR.last; k < total && XR.times.length < 500; k++) XR.times.push(now);
+  XR.last = total;
+  XR.times = XR.times.filter(t => now - t < 60000);
+  const p = fin(m.callbackLoadPeak, 0);
+  if (p >= XR.peak || now - XR.peakT > 2000) { XR.peak = p; XR.peakT = now; }
+}
+// Shown after two or more dropouts within ten seconds; null otherwise.
+function dropoutAdvice() {
+  const now = performance.now();
+  if (!running || now < XR.hideUntil || XR.times.filter(t => now - t < 10000).length < 2) return null;
+  const m = S.m || {}, buf = m.periodFrames || ST.bufferFrames, rate = m.sampleRate || 48000;
+  const next = $('#bufSeg').classList.contains('dis') ? 0 : $$('#bufSeg button').map(b => +b.dataset.b).find(s => s > buf) || 0;
+  return { slow: XR.peak >= 0.8, buf, next, extraMs: next ? 2 * (next - buf) / rate * 1000 : 0, shared: ST.mode === 'shared' };
 }
 
 function applyControls(c) {
@@ -1596,7 +1757,7 @@ hb.addEventListener('pointerdown', () => { if (C.bypass) return; holding = true;
 }));
 function updHpSrc() {
   $$('#hpSrc button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === !!ST.monitorRaw));
-  $('#hpHint').textContent = ST.monitorRaw ? 'Слышишь себя как есть, без обработки. В Discord уходит обработанный голос' : 'Слышишь себя уже обработанным';
+  $('#hpSrc').title = ST.monitorRaw ? 'Слышишь себя как есть, без обработки. В Discord уходит обработанный голос' : 'Слышишь себя уже обработанным. В Discord всегда уходит обработанный голос';
   hb.title = ST.monitorRaw ? 'Пока держишь — в наушниках обработанный звук' : 'Пока держишь — в наушниках необработанный звук (в Discord всё равно обработанный)';
 }
 $('#hpSrc').onclick = e => {
@@ -1810,7 +1971,8 @@ function setView(v) {
   clearSolo();
   $$('#viewSeg button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
   $('#view-simple').hidden = v !== 'simple'; $('#view-detail').hidden = v !== 'detail';
-  if (v === 'detail') { renderEditor(); updTiles(); } else { edCv = null; updMacros(); }
+  if (v === 'detail') renderEditor(); else { edCv = null; updMacros(); }
+  updTiles();
 }
 $('#viewSeg').onclick = e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); };
 
@@ -1843,7 +2005,7 @@ $('#abSeg').onclick = e => {
 };
 $('#presetBtn').onclick = e => { e.stopPropagation(); const m = $('#presetMenu'); if (m.hidden) buildMenu(); m.hidden = !m.hidden; };
 document.addEventListener('click', e => { if (!e.target.closest('.preset')) $('#presetMenu').hidden = true; });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#presetMenu').hidden = true; clearSolo(); if (!$('#wz').hidden && WZ.rec !== 'busy') wzClose(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#presetMenu').hidden = true; $('#st').hidden = true; closePicker(); clearSolo(); if (!$('#wz').hidden && WZ.rec !== 'busy') wzClose(); } });
 
 // ---------- init ----------
 buildMacros(); buildChain(); setPresetName(''); paintSliders(); updLatency();
@@ -1862,6 +2024,9 @@ async function init() {
   }
   const state = await VC.getState().catch(() => null);
   if (state) applyChain(state);
+  // First start with the rack: only the modules that are on are in the list, the rest wait in «Добавить модуль».
+  if (localStorage.getItem(RACK_KEY) === null) { MODS.forEach(m => { if (!m.on) rackRemoved.add(m.id); }); saveRack(); }
+  rackReady = true; rebuildChain();
   chainPresets = presets || [];
   buildChips(); buildMenu();
   applyControls(controls);
@@ -1890,7 +2055,8 @@ setInterval(() => {
   setMeter('#mCb', fresh && ST.cableEnabled && !C.cableMuted ? S.cbL : -120, 'cb', dt);
   $('#clip').classList.toggle('on', S.clipT > 0);
   if (!$('#view-simple').hidden) { if (WF.mode === 'spec') drawMain(); else updBypBadge(); updMacroAct(); }
-  else if (edCv) { const [c, w, h] = fit(edCv); VIZ[selMod].draw(c, w, h); updTileAct(); }
+  else if (edCv) { const [c, w, h] = fit(edCv); VIZ[selMod].draw(c, w, h); }
+  updTileAct();
   if (++fr % 15 === 0) { updStatusBar(); updLatency(); }
 }, 33);
 })();

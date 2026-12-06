@@ -1,6 +1,7 @@
 use std::f64::consts::LN_2;
 
 use crate::util::{allpass, db_to_lin, flush, highpass, Angle, Biquad, Smoother};
+use crate::oversample::oversampled_module;
 use crate::Module;
 
 const CTRL: usize = 16;
@@ -61,7 +62,7 @@ fn antiderivative(mode: ExciterMode, x: f64, tube_offset: f64) -> f64 {
     }
 }
 
-pub struct Exciter {
+struct ExciterCore {
     params: ExciterParams,
     sample_rate: f32,
     log_f: Smoother,
@@ -76,7 +77,7 @@ pub struct Exciter {
     left: usize,
 }
 
-impl Exciter {
+impl ExciterCore {
     pub fn new(sample_rate: f32) -> Self {
         let p = ExciterParams::default();
         let mut e = Self {
@@ -125,7 +126,7 @@ impl Exciter {
     }
 }
 
-impl Module for Exciter {
+impl Module for ExciterCore {
     type Params = ExciterParams;
 
     fn set_sample_rate(&mut self, sample_rate: f32) {
@@ -196,3 +197,9 @@ impl Module for Exciter {
         self.dry.flush();
     }
 }
+
+oversampled_module!(
+    /// The exciter runs at 4× the sample rate: it saturates only the top of the voice, where
+    /// every harmonic would otherwise land above Nyquist and fold back.
+    Exciter(ExciterCore, ExciterParams, factor 4)
+);

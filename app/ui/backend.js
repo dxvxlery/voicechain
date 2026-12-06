@@ -64,6 +64,13 @@
       inputGainDb: 0, monitorEnabled: true, monitorGainDb: -6, monitorRaw: false, cableEnabled: true, cableGainDb: 0,
       autostart: false, hotkeys: { muteCable: 'Ctrl+Alt+M', bypass: 'Ctrl+Alt+B' }, chainPreset: 'Стрим',
     };
+    // Preview only: open the page with #stress to see dropouts while the buffer is below 256.
+    const stressed = () => location.hash.includes('stress') && settings.mode !== 'shared' && settings.bufferFrames < 256;
+    let xruns = 0, xrunAt = 0;
+    const mockXruns = () => {
+      if (stressed() && Date.now() - xrunAt > 1500) { xruns++; xrunAt = Date.now(); }
+      return xruns;
+    };
     const listeners = { meters: [], engine: [], controls: [], state: [], devices: [] };
     const on = (name) => (cb) => { listeners[name].push(cb); return Promise.resolve(() => { listeners[name] = listeners[name].filter((x) => x !== cb); }); };
     const fire = (name, payload) => listeners[name].forEach((cb) => cb(payload));
@@ -129,11 +136,12 @@
       fire('meters', {
         inputPeakDb: level + 4, inputRmsDb: level, inputClip: false,
         monitorPeakDb: out + settings.monitorGainDb, cablePeakDb: state.controls.cableMuted ? -120 : out,
-        xruns: 0, latencyProcessMs: state.chain.lim.look, cableLatencyMs: 10,
+        xruns: mockXruns(), latencyProcessMs: state.chain.lim.enabled ? state.chain.lim.look : 0, cableLatencyMs: 10,
         ...(asioOn()
           ? { latencyInMs: settings.bufferFrames / 48 + 0.6, latencyOutMs: settings.bufferFrames / 48 + 1.3 }
           : settings.mode === 'exclusive' ? { latencyInMs: 2.7, latencyOutMs: 3.4 } : { latencyInMs: 10, latencyOutMs: 20.7 }),
-        sampleRate: 48000, periodFrames: asioOn() ? settings.bufferFrames : 128, callbackLoad: 0.06,
+        sampleRate: 48000, periodFrames: settings.mode === 'shared' ? 128 : settings.bufferFrames, callbackLoad: stressed() ? 0.5 : 0.06,
+        callbackLoadPeak: stressed() ? 0.7 + Math.random() * 0.4 : 0.08 + Math.random() * 0.06,
         gainReduction: [talk ? 0 : -24, -12, 0, 0, 0, talk ? -6 : 0, 0, 0, Math.max(...mbGr), breathGr, -levGain, Math.max(...resGr), 0, 0, Math.max(0, nyGr)],
         mbGainReduction: mbGr,
         resGainReduction: resGr,

@@ -22,10 +22,14 @@ use crate::{Module, STAGES};
 const FADE_MS: f32 = 10.0;
 const GAIN_GLIDE_MS: f32 = 20.0;
 const SLOT_CHUNK: usize = 256;
-const MAX_COMPENSATION_MS: f32 = 5.0;
+/// Covers the longest limiter look-ahead (7 ms).
+const MAX_COMPENSATION_MS: f32 = 8.0;
 const INPUT_CLAMP: f32 = 16.0;
 /// Order switch: fade out, swap, fade back in — each half this long.
 const ORDER_FADE_MS: f32 = 5.0;
+/// Switching a module with latency on or off changes the path length: fade out, switch,
+/// fade back in — each half this long.
+const LATENCY_FADE_MS: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -70,6 +74,10 @@ impl Stage {
 /// `tone_after_dynamics` moves the EQ and the de-esser after the compressors (EQ → de-esser
 /// right before the exciter), as broadcast racks do, so the compression does not even out
 /// the tonal shaping and the de-esser catches what the EQ and compression brightened.
+/// `denoise_after_dynamics` moves the noise reduction after the compressors and the exciter
+/// (right before saturation and the limiter), as in an Audition rack: it then removes the
+/// room noise the compression lifted in the pauses. The gate still runs early, so keep it
+/// off in this mode or the denoiser learns the gated floor.
 /// The multiband compressor, breath control, leveler, resonance suppressor and exciter
 /// as well as mic compensation and parallel compression are bypassed by default.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +100,7 @@ pub struct ChainParams {
     pub mic: MicFixParams,
     pub parallel: ParallelParams,
     pub tone_after_dynamics: bool,
+    pub denoise_after_dynamics: bool,
     pub bypass: [bool; STAGES],
 }
 
@@ -120,18 +129,26 @@ impl Default for ChainParams {
             mic: MicFixParams::default(),
             parallel: ParallelParams::default(),
             tone_after_dynamics: false,
+            denoise_after_dynamics: false,
             bypass,
         }
     }
 }
 
-/// Wraps a module with a click-free bypass. The dry path is delayed by the module's
-/// latency through a ring that always sees the input, so a bypass never replays stale audio.
+/// Wraps a module with a click-free bypass.
+///
+/// A module without latency crossfades between its output and the dry signal. A module with
+/// latency (the look-ahead limiter) leaves the path entirely while bypassed, so the delay goes
+/// with it: the switch dips the level to silence, changes the path, and fades back in. A ring
+/// always keeps the last input, so a module switched back on starts primed with it.
 pub struct Slot<M: Module> {
     module: M,
     mix: f32,
     target: f32,
     step: f32,
+    /// Level of the dip that hides a path-length change (1.0 = no dip).
+    dip: f32,
+    dip_step: f32,
     stale: bool,
     scratch: Vec<f32>,
     delay: Vec<f32>,
@@ -146,6 +163,8 @@ impl<M: Module> Slot<M> {
             mix: 1.0,
             target: 1.0,
             step: 1.0,
+            dip: 1.0,
+            dip_step: 1.0,
             stale: false,
             scratch: vec![0.0; SLOT_CHUNK],
             delay: Vec::new(),
@@ -229,6 +248,15 @@ impl<M: Module> Slot<M> {
         self.target == 0.0
     }
 
+    /// The delay this slot adds right now: the module's latency while it is in the path, else 0.
+    pub fn latency_samples(&self) -> usize {
+        if self.mix == 1.0 {
+            self.module.latency_samples()
+        } else {
+            0
+        }
+    }
+
     pub fn gain_reduction_db(&self) -> f32 {
         if self.mix == 0.0 {
             0.0
@@ -240,6 +268,7 @@ impl<M: Module> Slot<M> {
     fn set_sample_rate(&mut self, sample_rate: f32) {
         self.module.set_sample_rate(sample_rate);
         self.step = 1.0 / (FADE_MS * 0.001 * sample_rate).max(1.0);
+        self.dip_step = 1.0 / (LATENCY_FADE_MS * 0.001 * sample_rate).max(1.0);
         self.delay = vec![0.0; (MAX_COMPENSATION_MS * 0.001 * sample_rate).ceil() as usize + 1];
         self.delay_len = usize::MAX;
         self.sync_delay();
@@ -248,6 +277,7 @@ impl<M: Module> Slot<M> {
     fn reset(&mut self) {
         self.module.reset();
         self.mix = self.target;
+        self.dip = 1.0;
         self.stale = self.target == 0.0;
         self.delay_len = usize::MAX;
         self.sync_delay();
@@ -255,6 +285,10 @@ impl<M: Module> Slot<M> {
 
     fn process(&mut self, buf: &mut [f32]) {
         self.sync_delay();
+        if self.delay_len > 0 || self.dip < 1.0 {
+            self.process_with_latency(buf);
+            return;
+        }
         for chunk in buf.chunks_mut(SLOT_CHUNK) {
             if self.mix == self.target {
                 if self.target == 1.0 {
@@ -287,6 +321,50 @@ impl<M: Module> Slot<M> {
             self.scratch = dry;
         }
     }
+
+    /// Runs the current path: the module (input remembered for priming) or straight through.
+    fn run_path(&mut self, seg: &mut [f32]) {
+        self.remember(seg);
+        if self.mix == 1.0 {
+            self.module.process(seg);
+        } else {
+            self.stale = true;
+        }
+    }
+
+    fn process_with_latency(&mut self, buf: &mut [f32]) {
+        if self.mix != 0.0 && self.mix != 1.0 {
+            // A crossfade was running when the module got its latency: finish it at once.
+            self.mix = self.target;
+        }
+        let mut i = 0;
+        while i < buf.len() {
+            if self.mix == self.target && self.dip == 1.0 {
+                for seg in buf[i..].chunks_mut(SLOT_CHUNK) {
+                    self.run_path(seg);
+                }
+                return;
+            }
+            if self.mix != self.target && self.dip == 0.0 {
+                self.mix = self.target;
+                if self.mix == 1.0 && self.stale {
+                    self.module.reset();
+                    self.prime();
+                    self.stale = false;
+                }
+            }
+            let fading_out = self.mix != self.target;
+            let left = if fading_out { self.dip } else { 1.0 - self.dip };
+            let n = ((left / self.dip_step).ceil() as usize).clamp(1, SLOT_CHUNK).min(buf.len() - i);
+            let seg = &mut buf[i..i + n];
+            self.run_path(seg);
+            for x in seg.iter_mut() {
+                self.dip = if fading_out { (self.dip - self.dip_step).max(0.0) } else { (self.dip + self.dip_step).min(1.0) };
+                *x *= self.dip;
+            }
+            i += n;
+        }
+    }
 }
 
 /// Every slot of the chain, listed once: the per-stage plumbing below is generated from it.
@@ -310,7 +388,7 @@ macro_rules! slots {
             }
 
             fn slots_latency(&self) -> usize {
-                0 $(+ self.$field.module.latency_samples())*
+                0 $(+ self.$field.latency_samples())*
             }
 
             pub fn gain_reduction_db(&self, stage: Stage) -> f32 {
@@ -368,7 +446,8 @@ pub struct Chain {
     pub mic: Slot<MicFix>,
     pub parallel: Slot<Parallel>,
     meters: Arc<Meters>,
-    post_active: bool,
+    /// The order in use: (tone after dynamics, denoise after dynamics).
+    order_active: (bool, bool),
     order_gain: f32,
     order_step: f32,
     in_meter: LevelMeter,
@@ -398,7 +477,7 @@ impl Chain {
             mic: Slot::new(MicFix::new(sample_rate), sample_rate),
             parallel: Slot::new(Parallel::new(sample_rate), sample_rate),
             meters: Arc::new(Meters::default()),
-            post_active: false,
+            order_active: (false, false),
             order_gain: 1.0,
             order_step: 1.0,
             in_meter: LevelMeter::default(),
@@ -437,7 +516,7 @@ impl Chain {
     pub fn reset(&mut self) {
         self.input_gain.snap();
         self.output_gain.snap();
-        self.post_active = self.params.tone_after_dynamics;
+        self.order_active = self.wanted_order();
         self.order_gain = 1.0;
         self.slots_reset();
         self.in_meter.reset();
@@ -447,10 +526,21 @@ impl Chain {
     /// Whether the EQ and de-esser currently run after the compressors (follows the
     /// parameter after the short fade that hides the swap).
     pub fn tone_after_dynamics(&self) -> bool {
-        self.post_active
+        self.order_active.0
     }
 
-    /// Constant whatever is bypassed, so the host never has to re-align.
+    /// Whether the noise reduction currently runs after the compressors.
+    pub fn denoise_after_dynamics(&self) -> bool {
+        self.order_active.1
+    }
+
+    fn wanted_order(&self) -> (bool, bool) {
+        (self.params.tone_after_dynamics, self.params.denoise_after_dynamics)
+    }
+
+    /// The delay of the modules in the path right now. A bypassed module with latency is out
+    /// of the path, so this drops when it is switched off (after the short dip that hides the
+    /// change); read it after `process`.
     pub fn latency_samples(&self) -> usize {
         self.slots_latency()
     }
@@ -473,12 +563,14 @@ impl Chain {
         // Denoise must see ungated pauses, otherwise it learns the gated floor as noise.
         self.high_pass.process(buf);
         self.mic.process(buf);
-        self.denoise.process(buf);
+        let (post, nr_post) = self.order_active;
+        if !nr_post {
+            self.denoise.process(buf);
+        }
         self.gate.process(buf);
         self.breath.process(buf);
         self.leveler.process(buf);
         self.resonance.process(buf);
-        let post = self.post_active;
         if !post {
             self.de_esser.process(buf);
             self.eq.process(buf);
@@ -491,8 +583,12 @@ impl Chain {
             self.de_esser.process(buf);
         }
         self.exciter.process(buf);
+        if nr_post {
+            self.denoise.process(buf);
+        }
         self.saturation.process(buf);
-        let switching = post != self.params.tone_after_dynamics;
+        let want_order = self.wanted_order();
+        let switching = (post, nr_post) != want_order;
         if switching || self.order_gain < 1.0 {
             let want = if switching { 0.0 } else { 1.0 };
             for x in buf.iter_mut() {
@@ -504,7 +600,7 @@ impl Chain {
                 *x *= self.output_gain.next() * self.order_gain;
             }
             if switching && self.order_gain == 0.0 {
-                self.post_active = self.params.tone_after_dynamics;
+                self.order_active = want_order;
             }
         } else {
             for x in buf.iter_mut() {

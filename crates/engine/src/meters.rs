@@ -18,6 +18,7 @@ pub(crate) struct MeterCells {
     sample_rate: AtomicU32,
     period: AtomicU32,
     load: AtomicU32,
+    load_peak: AtomicU32,
 }
 
 fn put(a: &AtomicU32, v: f32) {
@@ -58,8 +59,12 @@ impl MeterCells {
     pub fn add_xrun(&self) {
         self.xruns.fetch_add(1, Relaxed);
     }
-    pub fn set_load(&self, v: f32) {
-        put(&self.load, v);
+    /// `avg` is the smoothed share of the period spent in the callback, `now` this callback's share.
+    /// Clicks come from single slow callbacks that the average hides, so the worst one between
+    /// two snapshots is kept as well.
+    pub fn set_load(&self, avg: f32, now: f32) {
+        put(&self.load, avg);
+        feed_peak(&self.load_peak, now);
     }
     pub fn set_format(&self, rate: u32, period: u32) {
         self.sample_rate.store(rate, Relaxed);
@@ -93,6 +98,7 @@ impl MeterCells {
             sample_rate: self.sample_rate.load(Relaxed),
             period_frames: self.period.load(Relaxed),
             callback_load: get(&self.load),
+            callback_load_peak: f32::from_bits(self.load_peak.swap(0, Relaxed)),
         }
     }
 }

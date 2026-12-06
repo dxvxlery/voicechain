@@ -61,30 +61,34 @@ const FULL_CHAIN: [(&str, &str, fn() -> Result<ChainState, String>); 1] = [(
     audition_announcer,
 )];
 
-/// Rack from the user's Audition session (multiband → EQ → de-esser → limiter), see
-/// docs/research/audition-vox-preset.md. Multiband thresholds assume ~+9 dB input gain.
+/// Rack from the user's Audition session (multiband → EQ → exciter → noise reduction → limiter
+/// → de-esser), fitted to Audition's own output on tools/measure's test signal (12.2026), see
+/// docs/research/audition-vox-preset.md, section 8. Multiband thresholds assume ~+9 dB input
+/// gain; `mb.out` and the de-esser threshold carry the +12.9 dB that follows the Audition limiter.
 fn audition_announcer() -> Result<ChainState, String> {
     let band = |f: f32, g: f32, q: f32, on: bool| json!({ "f": f, "g": g, "q": q, "on": on });
     let v = json!({
-        "hpf": { "enabled": true, "freq": 80, "slope": 24 },
-        "nr": { "enabled": true, "amt": 55, "sens": 50 },
-        "gate": { "enabled": true, "thr": -55, "range": -10, "att": 1, "hold": 80, "rel": 250 },
+        "hpf": { "enabled": true, "freq": 84, "slope": 24 },
+        "nr": { "enabled": true, "amt": 86, "sens": 50, "post": true },
         "eq": { "enabled": true, "bands": [
-            band(148.0, 6.0, 0.94, true), band(260.0, -3.2, 2.2, true), band(3000.0, 0.0, 1.0, false), band(8400.0, 5.0, 0.53, true),
+            band(137.0, 7.7, 0.78, true), band(260.0, -3.7, 2.0, true), band(20000.0, 4.7, 1.47, true), band(5270.0, 5.2, 0.65, true),
         ] },
         "mb": mb_preset(4, [71.0, 2000.0, 10000.0, 12500.0, 15625.0], &[
-            (-39.0, 2.3, 2.0, 100.0, 0.0), (-35.0, 2.6, 3.0, 100.0, 0.0), (-40.0, 2.6, 2.5, 100.0, 0.0), (-40.0, 3.0, 3.0, 100.0, 0.0),
+            (-39.5, 2.3, 2.0, 30.0, 0.0), (-38.0, 2.6, 2.5, 30.0, 0.0), (-44.0, 2.6, 1.5, 30.0, 0.0), (-43.5, 3.2, 1.5, 30.0, 0.0),
         ]),
-        "deess": { "enabled": true, "thr": -32, "freq": 6300, "range": -10 },
-        "lim": { "enabled": true, "ceil": -0.5, "rel": 100, "look": 1 },
+        "deess": { "enabled": true, "thr": -37, "freq": 5070, "range": -24, "width": 1.5, "att": 100, "rel": 10 },
+        "exc": { "enabled": true, "mode": "tube", "freq": 3500, "drive": 30, "mix": 8 },
+        "lim": { "enabled": true, "ceil": -0.5, "rel": 65, "look": 7 },
         "comp": { "enabled": false },
     });
     let mut c = ChainState { post_tone: true, ..ChainState::default() };
-    for id in ["hpf", "nr", "gate", "eq", "mb", "deess", "lim"] {
+    for id in ["hpf", "nr", "eq", "mb", "deess", "exc", "lim"] {
         c.apply_values(id, &v[id])?;
     }
-    c.set_param("mb", "out", &json!(4))?;
-    // The Audition rack has neither a broadband compressor nor saturation.
+    c.set_param("mb", "out", &json!(14.7))?;
+    c.set_param("mb", "det", &json!("rms"))?;
+    // The Audition rack has no gate, broadband compressor or saturation.
+    c.gate.enabled = false;
     c.comp.enabled = false;
     c.sat.enabled = false;
     Ok(c)

@@ -135,7 +135,7 @@ pub(crate) fn run(setup: CaptureSetup) {
         }
         let l = started.elapsed().as_secs_f32() / period_s;
         load += (l - load) * 0.1;
-        shared.meters.set_load(load);
+        shared.meters.set_load(load, l);
     }
 
     let _ = unsafe { st.client.Stop() };

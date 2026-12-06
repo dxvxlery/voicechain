@@ -47,7 +47,15 @@ fn hostile_params_never_poison_the_audio() {
 
         let out = run(
             DeEsser::new(SR),
-            DeEsserParams { freq_hz: bad, threshold_db: bad, range_db: bad, shape: DeEssShape::Bell },
+            DeEsserParams {
+                freq_hz: bad,
+                threshold_db: bad,
+                range_db: bad,
+                width_oct: bad,
+                shape: DeEssShape::Bell,
+                attack_ms: bad,
+                release_ms: bad,
+            },
         );
         assert!(all_finite(&out), "de-esser with {bad}");
 
@@ -113,15 +121,30 @@ fn each_bypass_bit_drives_exactly_its_own_slot() {
 }
 
 #[test]
-fn latency_does_not_depend_on_bypass() {
+fn latency_follows_what_is_switched_on() {
     let mut chain = Chain::new(SR);
     let mut p = ChainParams::default();
-    p.limiter.lookahead = Lookahead::OneMs;
+    p.limiter.lookahead = Lookahead::SevenMs;
     p.bypass = [false; STAGES];
     chain.set_params(&p);
-    let all_on = chain.latency_samples();
+    chain.reset();
+    let mut buf = vec![0.0f32; SR as usize / 50];
+    chain.process(&mut buf);
+    assert_eq!(chain.latency_samples(), 336, "a 7 ms look-ahead must show up as latency");
+    // Everything but the limiter off: the look-ahead stays.
+    p.bypass = [true; STAGES];
+    p.bypass[Stage::Limiter as usize] = false;
+    chain.set_params(&p);
+    chain.process(&mut buf);
+    assert_eq!(chain.latency_samples(), 336);
+    // Limiter off: its delay leaves with it once the 10 ms switch is over.
     p.bypass = [true; STAGES];
     chain.set_params(&p);
-    assert_eq!(chain.latency_samples(), all_on);
-    assert!(all_on > 0, "a 1 ms look-ahead must show up as latency");
+    assert_eq!(chain.latency_samples(), 336, "the switch has not run yet");
+    chain.process(&mut buf);
+    assert_eq!(chain.latency_samples(), 0);
+    p.bypass[Stage::Limiter as usize] = false;
+    chain.set_params(&p);
+    chain.process(&mut buf);
+    assert_eq!(chain.latency_samples(), 336);
 }

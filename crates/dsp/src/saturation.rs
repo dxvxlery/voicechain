@@ -1,6 +1,7 @@
 use std::f64::consts::{LN_2, PI};
 
 use crate::util::{clamp_or, db_to_lin, flush, Smoother};
+use crate::oversample::oversampled_module;
 use crate::Module;
 
 const MAX_DRIVE_DB: f32 = 24.0;
@@ -79,7 +80,7 @@ fn adaa(mode: SatMode, xs: f64, x_prev: f64, f_prev: &mut f64, tube_offset: f64)
     shaped
 }
 
-pub struct Saturation {
+struct SatCore {
     params: SaturationParams,
     drive_db: Smoother,
     tone: Smoother,
@@ -102,7 +103,7 @@ pub struct Saturation {
     fade_step: f32,
 }
 
-impl Saturation {
+impl SatCore {
     pub fn new(sample_rate: f32) -> Self {
         let params = SaturationParams::default();
         let mut s = Self {
@@ -152,7 +153,7 @@ impl Saturation {
     }
 }
 
-impl Module for Saturation {
+impl Module for SatCore {
     type Params = SaturationParams;
 
     fn set_sample_rate(&mut self, sample_rate: f32) {
@@ -251,3 +252,10 @@ impl Module for Saturation {
         self.dc_y1 = flush(self.dc_y1);
     }
 }
+
+oversampled_module!(
+    /// Tape, tube or hard clipping with dry/wet and a tilt tone control. The curve runs at
+    /// 4× the sample rate (with antiderivative antialiasing on top), so driven highs do not
+    /// fold back as inharmonic whistles.
+    Saturation(SatCore, SaturationParams, factor 4)
+);

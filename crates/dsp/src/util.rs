@@ -203,14 +203,7 @@ pub fn peaking_matched(w0: f64, q: f64, amp: f64) -> Option<Coefs> {
         return None;
     }
     let g2 = amp.powi(4);
-    let zeta = 1.0 / (2.0 * q * amp);
-    let e = (-zeta * w0).exp();
-    let a1 = if zeta <= 1.0 {
-        -2.0 * e * ((1.0 - zeta * zeta).sqrt() * w0).cos()
-    } else {
-        -2.0 * e * ((zeta * zeta - 1.0).sqrt() * w0).cosh()
-    };
-    let a2 = e * e;
+    let (a1, a2) = impulse_invariant_poles(w0, 1.0 / (2.0 * q * amp));
     // |A(e^jw)|² = A0·φ0 + A1·φ1 + A2·φ2 with φ1 = sin²(w/2), φ0 = 1 − φ1, φ2 = 4·φ0·φ1.
     let (ca0, ca1, ca2) = ((1.0 + a1 + a2).powi(2), (1.0 - a1 + a2).powi(2), -4.0 * a2);
     let phi1 = (w0 / 2.0).sin().powi(2);
@@ -221,22 +214,7 @@ pub fn peaking_matched(w0: f64, q: f64, amp: f64) -> Option<Coefs> {
     let cb0 = ca0;
     let cb2 = (r1 - r2 * phi1 - cb0) / (4.0 * phi1 * phi1);
     let cb1 = r2 + cb0 + 4.0 * (phi1 - phi0) * cb2;
-    if !(cb1 >= 0.0) {
-        return None;
-    }
-    let w = 0.5 * (cb0.sqrt() + cb1.sqrt());
-    let disc = w * w + cb2;
-    if !(disc >= 0.0) {
-        return None;
-    }
-    let b0 = 0.5 * (w + disc.sqrt());
-    if !(b0 > 0.0) {
-        return None;
-    }
-    let b1 = 0.5 * (cb0.sqrt() - cb1.sqrt());
-    let b2 = -cb2 / (4.0 * b0);
-    let c = Coefs::normalized(b0, b1, b2, 1.0, a1, a2);
-    [c.b0, c.b1, c.b2, c.a1, c.a2].iter().all(|v| v.is_finite()).then_some(c)
+    zeros_from_squared(cb0, cb1, cb2, a1, a2)
 }
 
 /// The bilinear-transform (RBJ cookbook) bell.
@@ -251,7 +229,95 @@ pub fn peaking_bilinear(cos: f64, alpha: f64, amp: f64) -> Coefs {
     )
 }
 
+/// Low shelf (gain `amp`² below the corner). Matched to the analog shelf where that is
+/// better (see `shelf_matched`), otherwise the bilinear (RBJ) one.
 pub fn low_shelf_amp(cos: f64, alpha: f64, amp: f64) -> Coefs {
+    shelf(false, cos, alpha, amp).unwrap_or_else(|| low_shelf_bilinear(cos, alpha, amp))
+}
+
+/// High shelf (gain `amp`² above the corner), matched like `low_shelf_amp`.
+pub fn high_shelf_amp(cos: f64, alpha: f64, amp: f64) -> Coefs {
+    shelf(true, cos, alpha, amp).unwrap_or_else(|| high_shelf_bilinear(cos, alpha, amp))
+}
+
+fn shelf(high: bool, cos: f64, alpha: f64, amp: f64) -> Option<Coefs> {
+    let w0 = cos.clamp(-1.0, 1.0).acos();
+    if w0 < MATCHED_MIN_W0 || !(alpha > 0.0) {
+        return None;
+    }
+    shelf_matched(high, w0, w0.sin() / (2.0 * alpha), amp)
+}
+
+/// Above this Q the shelf overshoots so sharply that three matched points miss the bump;
+/// past this pole angle impulse invariance folds the pole back from beyond Nyquist.
+/// In both cases the bilinear shelf is the closer one.
+const SHELF_MATCHED_MAX_Q: f64 = 2.0;
+const SHELF_MATCHED_MAX_POLE: f64 = 2.6;
+
+/// Matched shelf for the RBJ prototypes
+/// high: H(s) = A·(A·s² + s·√A/Q + 1) / (s² + s·√A/Q + A), low: the mirror image, A = `amp`.
+/// Poles by impulse invariance (M. Vicanek, «Matched Second Order Digital Filters», 2016);
+/// zeros fitted to the analog magnitude at DC, at Nyquist and at the analog zero frequency.
+/// The bilinear shelf squeezes towards Nyquist, so a 10 kHz air shelf rose later and steeper
+/// than set; the matched one keeps the analog slope. `None` where the bilinear one is better.
+pub fn shelf_matched(high: bool, w0: f64, q: f64, amp: f64) -> Option<Coefs> {
+    if !(w0 > 0.0 && w0 < PI && q > 0.0 && amp > 0.0 && w0.is_finite() && q.is_finite() && amp.is_finite()) {
+        return None;
+    }
+    let s = amp.sqrt();
+    let (wp, wz) = if high { (w0 * s, w0 / s) } else { (w0 / s, w0 * s) };
+    if q > SHELF_MATCHED_MAX_Q || wp > SHELF_MATCHED_MAX_POLE {
+        return None;
+    }
+    let analog = |w: f64| {
+        let x2 = (w / w0).powi(2);
+        let k = amp * x2 / (q * q);
+        let (num, den) = ((1.0 - amp * x2).powi(2) + k, (amp - x2).powi(2) + k);
+        amp * amp * if high { num / den } else { den / num }
+    };
+    let (a1, a2) = impulse_invariant_poles(wp, 1.0 / (2.0 * q));
+    let ca = [(1.0 + a1 + a2).powi(2), (1.0 - a1 + a2).powi(2), -4.0 * a2];
+    let cb0 = analog(0.0) * ca[0];
+    let cb1 = analog(PI) * ca[1];
+    let wm = wz.min(SHELF_MATCHED_MAX_POLE);
+    let p1 = (wm / 2.0).sin().powi(2);
+    let p0 = 1.0 - p1;
+    let p2 = 4.0 * p0 * p1;
+    let cb2 = (analog(wm) * (ca[0] * p0 + ca[1] * p1 + ca[2] * p2) - cb0 * p0 - cb1 * p1) / p2;
+    zeros_from_squared(cb0, cb1, cb2, a1, a2)
+}
+
+/// Denominator 1 + a1·z⁻¹ + a2·z⁻² for an analog pole pair at `wp` rad/sample with damping `zeta`.
+fn impulse_invariant_poles(wp: f64, zeta: f64) -> (f64, f64) {
+    let e = (-zeta * wp).exp();
+    let a1 = if zeta <= 1.0 {
+        -2.0 * e * ((1.0 - zeta * zeta).sqrt() * wp).cos()
+    } else {
+        -2.0 * e * ((zeta * zeta - 1.0).sqrt() * wp).cosh()
+    };
+    (a1, e * e)
+}
+
+/// Numerator from |B(e^jw)|² = B0·φ0 + B1·φ1 + B2·φ2 (φ1 = sin²(w/2), φ0 = 1 − φ1, φ2 = 4·φ0·φ1).
+fn zeros_from_squared(cb0: f64, cb1: f64, cb2: f64, a1: f64, a2: f64) -> Option<Coefs> {
+    if !(cb0 >= 0.0 && cb1 >= 0.0) {
+        return None;
+    }
+    let w = 0.5 * (cb0.sqrt() + cb1.sqrt());
+    let disc = w * w + cb2;
+    if !(disc >= 0.0) {
+        return None;
+    }
+    let b0 = 0.5 * (w + disc.sqrt());
+    if !(b0 > 0.0) {
+        return None;
+    }
+    let c = Coefs::normalized(b0, 0.5 * (cb0.sqrt() - cb1.sqrt()), -cb2 / (4.0 * b0), 1.0, a1, a2);
+    [c.b0, c.b1, c.b2, c.a1, c.a2].iter().all(|v| v.is_finite()).then_some(c)
+}
+
+/// The bilinear-transform (RBJ cookbook) low shelf.
+pub fn low_shelf_bilinear(cos: f64, alpha: f64, amp: f64) -> Coefs {
     let a = amp;
     let s = 2.0 * a.sqrt() * alpha;
     Coefs::normalized(
@@ -264,7 +330,8 @@ pub fn low_shelf_amp(cos: f64, alpha: f64, amp: f64) -> Coefs {
     )
 }
 
-pub fn high_shelf_amp(cos: f64, alpha: f64, amp: f64) -> Coefs {
+/// The bilinear-transform (RBJ cookbook) high shelf.
+pub fn high_shelf_bilinear(cos: f64, alpha: f64, amp: f64) -> Coefs {
     let a = amp;
     let s = 2.0 * a.sqrt() * alpha;
     Coefs::normalized(

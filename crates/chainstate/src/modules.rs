@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use voicechain_dsp::{default_crossovers, MicModel, Room, DEFAULT_RES_FREQS, MB_MAX_BANDS, MB_MIN_BANDS, RES_BANDS};
+use voicechain_dsp::{default_crossovers, Lookahead, MicModel, Room, DEFAULT_RES_FREQS, MB_MAX_BANDS, MB_MIN_BANDS, RES_BANDS};
 
 /// One module of the chain as the user sees it.
 pub trait ModuleState: Serialize + DeserializeOwned + Default + Clone {
@@ -113,11 +113,13 @@ pub struct Nr {
     pub enabled: bool,
     pub amt: f32,
     pub sens: f32,
+    /// Runs after the compressors (as in an Audition rack) instead of at the start.
+    pub post: bool,
 }
 
 impl Default for Nr {
     fn default() -> Self {
-        Self { enabled: true, amt: 40.0, sens: 50.0 }
+        Self { enabled: true, amt: 40.0, sens: 50.0, post: false }
     }
 }
 
@@ -146,18 +148,25 @@ pub struct Deess {
     pub thr: f32,
     pub freq: f32,
     pub range: f32,
+    /// Width of the cut in octaves.
+    pub width: f32,
+    pub att: f32,
+    pub rel: f32,
 }
 
 impl Default for Deess {
     fn default() -> Self {
-        Self { enabled: true, thr: -24.0, freq: 6500.0, range: -6.0 }
+        Self { enabled: true, thr: -24.0, freq: 6500.0, range: -6.0, width: 1.0, att: 0.5, rel: 60.0 }
     }
 }
 
 module!(Deess {
     "thr" => thr in -50.0 .. 0.0,
     "freq" => freq in 3000.0 .. 12000.0,
-    "range" => range in -20.0 .. 0.0,
+    "range" => range in -24.0 .. 0.0,
+    "width" => width in 0.3 .. 3.0,
+    "att" => att in 0.1 .. 300.0,
+    "rel" => rel in 5.0 .. 500.0,
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,6 +248,14 @@ impl MbBandState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MbDet {
+    #[default]
+    Peak,
+    Rms,
+}
+
 /// Multiband compressor. `xo` holds 5 crossovers, only the first `count - 1` are heard.
 /// Changing `count` resets `xo` to that count's defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -250,6 +267,7 @@ pub struct Mb {
     pub bands: [MbBandState; MB_MAX_BANDS],
     pub mix: f32,
     pub out: f32,
+    pub det: MbDet,
 }
 
 impl Default for Mb {
@@ -261,6 +279,7 @@ impl Default for Mb {
             bands: [MbBandState::default(); MB_MAX_BANDS],
             mix: 100.0,
             out: 0.0,
+            det: MbDet::Peak,
         }
     }
 }
@@ -516,7 +535,17 @@ macro_rules! no_extra {
     )*};
 }
 
-no_extra!(Gate, Nr, Deess, Comp, BreathState, Lev, NyState);
+no_extra!(Gate, Deess, Comp, BreathState, Lev, NyState);
+
+impl Nr {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "post" => self.post = v.as_bool().ok_or_else(|| format!("{w}: true или false"))?,
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
 
 impl Hpf {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
@@ -592,6 +621,7 @@ impl Mb {
                     *slot = b;
                 }
             }
+            "det" => self.det = parse(v, || format!("{w}: peak или rms"))?,
             _ => return Err(unknown(w)),
         }
         Ok(())
@@ -611,17 +641,8 @@ impl Sat {
 impl Lim {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
         match key {
-            // Look-ahead snaps to the three lengths the limiter has: off, 0.5 ms, 1 ms.
-            "look" => {
-                let x = num(v, w)?;
-                self.look = if x < 0.25 {
-                    0.0
-                } else if x < 0.75 {
-                    0.5
-                } else {
-                    1.0
-                };
-            }
+            // Look-ahead snaps to the lengths the limiter has: off, 0.5, 1, 3, 5, 7 ms.
+            "look" => self.look = Lookahead::nearest(num(v, w)?).ms(),
             _ => return Err(unknown(w)),
         }
         Ok(())

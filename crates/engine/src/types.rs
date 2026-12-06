@@ -69,6 +69,8 @@ pub struct MetersSnapshot {
     pub sample_rate: u32,
     pub period_frames: u32,
     pub callback_load: f32,
+    /// The slowest callback since the previous snapshot, as a share of the period (1.0 = late).
+    pub callback_load_peak: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

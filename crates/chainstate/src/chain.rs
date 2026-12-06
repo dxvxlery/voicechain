@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use voicechain_dsp::{
     BreathParams, ChainParams, CompressorParams, DeEssShape, DeEsserParams, DenoiseParams, EqBand, EqParams, ExciterMode,
-    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterParams, Lookahead, MbBand, MicFixParams, MicModel,
+    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel,
     MultibandParams, ParallelParams, ResBand, ResonanceParams, Room, SatMode, SaturationParams, Slope, Stage,
     MB_MAX_BANDS, MB_MIN_BANDS, STAGES,
 };
@@ -215,7 +215,10 @@ impl ChainState {
                 freq_hz: self.deess.freq,
                 threshold_db: self.deess.thr,
                 range_db: -self.deess.range,
+                width_oct: self.deess.width,
                 shape: DeEssShape::Bell,
+                attack_ms: self.deess.att,
+                release_ms: self.deess.rel,
             },
             eq: EqParams {
                 bands: [band(0), band(1), band(2), band(3)],
@@ -228,6 +231,10 @@ impl ChainState {
                 band: std::array::from_fn(|i| mb_band(&self.mb.bands[i])),
                 mix: self.mb.mix / 100.0,
                 output_db: self.mb.out,
+                detector: match self.mb.det {
+                    MbDet::Peak => MbDetector::Peak,
+                    MbDet::Rms => MbDetector::Rms,
+                },
                 solo: solo.mb,
             },
             compressor: CompressorParams {
@@ -252,13 +259,7 @@ impl ChainState {
             limiter: LimiterParams {
                 ceiling_db: self.lim.ceil,
                 release_ms: self.lim.rel,
-                lookahead: if self.lim.look >= 0.75 {
-                    Lookahead::OneMs
-                } else if self.lim.look >= 0.25 {
-                    Lookahead::HalfMs
-                } else {
-                    Lookahead::Off
-                },
+                lookahead: Lookahead::nearest(self.lim.look),
             },
             breath: BreathParams { amount_db: self.breath.amt * 0.2, sensitivity: self.breath.sens / 100.0 },
             leveler: LevelerParams {
@@ -293,6 +294,7 @@ impl ChainState {
             },
             parallel: ParallelParams { drive: self.ny.drive, blend: self.ny.blend, tone: self.ny.tone, speed: self.ny.speed },
             tone_after_dynamics: self.post_tone,
+            denoise_after_dynamics: self.nr.post,
             bypass: self.bypass(),
         }
     }

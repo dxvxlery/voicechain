@@ -1,5 +1,5 @@
 use crate::compressor::static_reduction;
-use crate::util::{allpass, db_to_lin, highpass, lin_to_db, lowpass, one_pole_coef, Angle, Biquad, Smoother};
+use crate::util::{allpass, db_to_lin, flush, highpass, lin_to_db, lowpass, one_pole_coef, Angle, Biquad, Smoother};
 use crate::Module;
 
 pub const MB_MAX_BANDS: usize = 6;
@@ -13,6 +13,20 @@ const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const MIN_SPACING: f32 = 1.25;
 const X_MIN_HZ: f32 = 30.0;
 const X_MAX_HZ: f32 = 16_000.0;
+/// Averaging window of the RMS detector. Measured on Audition's multiband (12.2026): its
+/// release starts at once and its distortion falls ~12 dB/oct (-26 dBc at 50 Hz, -84 at
+/// 1 kHz), which a 1 ms mean square followed by the band's attack/release reproduces.
+const RMS_MS: f32 = 1.0;
+
+/// What a band's compressor listens to. `Peak` follows every wave peak and presses
+/// harder on spiky speech; `Rms` follows the average energy, as broadcast multiband
+/// compressors do, and leaves short peaks to the limiter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MbDetector {
+    #[default]
+    Peak,
+    Rms,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MbBand {
@@ -39,6 +53,7 @@ pub struct MultibandParams {
     pub band: [MbBand; MB_MAX_BANDS],
     pub mix: f32,
     pub output_db: f32,
+    pub detector: MbDetector,
     pub solo: Option<usize>,
 }
 
@@ -58,6 +73,7 @@ impl Default for MultibandParams {
             band: [MbBand::default(); MB_MAX_BANDS],
             mix: 1.0,
             output_db: 0.0,
+            detector: MbDetector::Peak,
             solo: None,
         }
     }
@@ -98,6 +114,8 @@ struct BandState {
     gain: f32,
     makeup: Smoother,
     weight: f32,
+    /// Mean square for the RMS detector.
+    ms: f32,
 }
 
 impl Default for BandState {
@@ -113,6 +131,7 @@ impl Default for BandState {
             gain: 1.0,
             makeup: Smoother::new(0.0),
             weight: 1.0,
+            ms: 0.0,
         }
     }
 }
@@ -130,6 +149,7 @@ pub struct Multiband {
     out_gain: Smoother,
     morph: f32,
     fade_step: f32,
+    rms_coef: f32,
     tmp: [f32; MB_MAX_BANDS],
 }
 
@@ -148,6 +168,7 @@ impl Multiband {
             out_gain: Smoother::new(1.0),
             morph: 1.0,
             fade_step: 1.0,
+            rms_coef: 1.0,
             tmp: [0.0; MB_MAX_BANDS],
         };
         m.set_sample_rate(sample_rate);
@@ -212,6 +233,7 @@ impl Multiband {
             let w = self.solo_weight(j);
             let b = &mut self.bands[j];
             b.gr = 0.0;
+            b.ms = 0.0;
             b.makeup.snap();
             b.gain = db_to_lin(b.makeup.value());
             b.weight = w;
@@ -251,6 +273,7 @@ impl Module for Multiband {
         self.mix.set_time(GLIDE_MS, sample_rate);
         self.out_gain.set_time(GLIDE_MS, sample_rate);
         self.fade_step = 1.0 / (FADE_MS * 0.001 * sample_rate).max(1.0);
+        self.rms_coef = one_pole_coef(RMS_MS, sample_rate);
         let p = self.params;
         self.set_params(&p);
         self.reset();
@@ -273,6 +296,7 @@ impl Module for Multiband {
             band,
             mix: if p.mix.is_finite() { p.mix.clamp(0.0, 1.0) } else { 1.0 },
             output_db: if p.output_db.is_finite() { p.output_db.clamp(-24.0, 24.0) } else { 0.0 },
+            detector: p.detector,
             solo: p.solo.filter(|&s| s < bands),
         };
         if bands == self.n {
@@ -317,6 +341,8 @@ impl Module for Multiband {
             let morph_target = if n == self.params.bands { 1.0 } else { 0.0 };
             let weights: [f32; MB_MAX_BANDS] = std::array::from_fn(|j| self.solo_weight(j));
             let step = self.fade_step;
+            let rms = self.params.detector == MbDetector::Rms;
+            let rms_coef = self.rms_coef;
 
             for x in chunk.iter_mut() {
                 let dry = *x;
@@ -339,7 +365,12 @@ impl Module for Multiband {
                 let mut wet = 0.0;
                 for (j, b) in self.bands.iter_mut().enumerate().take(n) {
                     let v = self.tmp[j];
-                    let a = v.abs();
+                    let a = if rms {
+                        b.ms += (v * v - b.ms) * rms_coef;
+                        b.ms.sqrt()
+                    } else {
+                        v.abs()
+                    };
                     let target = if !b.enabled || a <= b.quiet {
                         0.0
                     } else {
@@ -374,6 +405,9 @@ impl Module for Multiband {
                 }
                 *x = y;
             }
+        }
+        for b in self.bands.iter_mut() {
+            b.ms = flush(b.ms);
         }
         self.flush();
     }

@@ -1,55 +1,221 @@
 {
   "name": "Диктор (Audition vox)",
   "values": {
-    "gate": { "enabled": true, "thr": -55.0, "range": -10.0, "att": 1.0, "hold": 80.0, "rel": 250.0 },
-    "nr": { "enabled": true, "amt": 55.0, "sens": 50.0 },
-    "hpf": { "enabled": true, "freq": 80.0, "slope": 24 },
-    "deess": { "enabled": true, "thr": -32.0, "freq": 6300.0, "range": -10.0 },
+    "gate": {
+      "enabled": false,
+      "thr": -55.0,
+      "range": -10.0,
+      "att": 1.0,
+      "hold": 80.0,
+      "rel": 250.0
+    },
+    "nr": {
+      "enabled": true,
+      "amt": 86.0,
+      "sens": 50.0,
+      "post": true
+    },
+    "hpf": {
+      "enabled": true,
+      "freq": 84.0,
+      "slope": 24
+    },
+    "deess": {
+      "enabled": true,
+      "thr": -37.0,
+      "freq": 5070.0,
+      "range": -24.0,
+      "width": 1.5,
+      "att": 100.0,
+      "rel": 10.0
+    },
     "eq": {
       "enabled": true,
       "bands": [
-        { "f": 148.0, "g": 6.0, "q": 0.94, "on": true },
-        { "f": 260.0, "g": -3.2, "q": 2.2, "on": true },
-        { "f": 3000.0, "g": 0.0, "q": 1.0, "on": false },
-        { "f": 8400.0, "g": 5.0, "q": 0.53, "on": true }
+        {
+          "f": 137.0,
+          "g": 7.7,
+          "q": 0.78,
+          "on": true
+        },
+        {
+          "f": 260.0,
+          "g": -3.7,
+          "q": 2.0,
+          "on": true
+        },
+        {
+          "f": 20000.0,
+          "g": 4.7,
+          "q": 1.47,
+          "on": true
+        },
+        {
+          "f": 5270.0,
+          "g": 5.2,
+          "q": 0.65,
+          "on": true
+        }
       ]
     },
-    "comp": { "enabled": false, "thr": -22.0, "ratio": 3.0, "att": 5.0, "rel": 120.0, "knee": 6.0, "makeup": 4.0, "mix": 100.0 },
+    "comp": {
+      "enabled": false,
+      "thr": -22.0,
+      "ratio": 3.0,
+      "att": 5.0,
+      "rel": 120.0,
+      "knee": 6.0,
+      "makeup": 4.0,
+      "mix": 100.0
+    },
     "mb": {
       "enabled": true,
       "count": 4,
-      "xo": [71.0, 2000.0, 10000.0, 12500.0, 15625.0],
+      "xo": [
+        71.0,
+        2000.0,
+        10000.0,
+        12500.0,
+        15625.0
+      ],
       "bands": [
-        { "on": true, "thr": -39.0, "ratio": 2.3, "att": 2.0, "rel": 100.0, "makeup": 0.0 },
-        { "on": true, "thr": -35.0, "ratio": 2.6, "att": 3.0, "rel": 100.0, "makeup": 0.0 },
-        { "on": true, "thr": -40.0, "ratio": 2.6, "att": 2.5, "rel": 100.0, "makeup": 1.0 },
-        { "on": true, "thr": -40.0, "ratio": 3.0, "att": 3.0, "rel": 100.0, "makeup": 2.0 },
-        { "on": true, "thr": -20.0, "ratio": 2.5, "att": 10.0, "rel": 150.0, "makeup": 0.0 },
-        { "on": true, "thr": -20.0, "ratio": 2.5, "att": 10.0, "rel": 150.0, "makeup": 0.0 }
+        {
+          "on": true,
+          "thr": -39.5,
+          "ratio": 2.3,
+          "att": 2.0,
+          "rel": 30.0,
+          "makeup": 0.0
+        },
+        {
+          "on": true,
+          "thr": -38.0,
+          "ratio": 2.6,
+          "att": 2.5,
+          "rel": 30.0,
+          "makeup": 0.0
+        },
+        {
+          "on": true,
+          "thr": -44.0,
+          "ratio": 2.6,
+          "att": 1.5,
+          "rel": 30.0,
+          "makeup": 0.0
+        },
+        {
+          "on": true,
+          "thr": -43.5,
+          "ratio": 3.2,
+          "att": 1.5,
+          "rel": 30.0,
+          "makeup": 0.0
+        },
+        {
+          "on": true,
+          "thr": -20.0,
+          "ratio": 2.5,
+          "att": 10.0,
+          "rel": 150.0,
+          "makeup": 0.0
+        },
+        {
+          "on": true,
+          "thr": -20.0,
+          "ratio": 2.5,
+          "att": 10.0,
+          "rel": 150.0,
+          "makeup": 0.0
+        }
       ],
       "mix": 100.0,
-      "out": 4.0
+      "out": 14.7,
+      "det": "rms"
     },
-    "sat": { "enabled": false, "mode": "tape", "drive": 20.0, "tone": 0.0, "mix": 50.0 },
-    "lim": { "enabled": true, "ceil": -0.5, "rel": 100.0, "look": 1.0 },
-    "breath": { "enabled": false, "amt": 50.0, "sens": 50.0 },
-    "lev": { "enabled": false, "target": -20.0, "range": 9.0, "speed": 40.0, "floor": -50.0 },
+    "sat": {
+      "enabled": false,
+      "mode": "tape",
+      "drive": 20.0,
+      "tone": 0.0,
+      "mix": 50.0
+    },
+    "lim": {
+      "enabled": true,
+      "ceil": -0.5,
+      "rel": 65.0,
+      "look": 7.0
+    },
+    "breath": {
+      "enabled": false,
+      "amt": 50.0,
+      "sens": 50.0
+    },
+    "lev": {
+      "enabled": false,
+      "target": -20.0,
+      "range": 9.0,
+      "speed": 40.0,
+      "floor": -50.0
+    },
     "res": {
       "enabled": false,
       "depth": 6.0,
       "sens": 50.0,
       "speed": 50.0,
       "bands": [
-        { "f": 250.0, "q": 6.0, "on": false },
-        { "f": 450.0, "q": 6.0, "on": false },
-        { "f": 800.0, "q": 6.0, "on": false },
-        { "f": 1500.0, "q": 6.0, "on": false },
-        { "f": 2800.0, "q": 6.0, "on": false },
-        { "f": 4500.0, "q": 6.0, "on": false }
+        {
+          "f": 250.0,
+          "q": 6.0,
+          "on": false
+        },
+        {
+          "f": 450.0,
+          "q": 6.0,
+          "on": false
+        },
+        {
+          "f": 800.0,
+          "q": 6.0,
+          "on": false
+        },
+        {
+          "f": 1500.0,
+          "q": 6.0,
+          "on": false
+        },
+        {
+          "f": 2800.0,
+          "q": 6.0,
+          "on": false
+        },
+        {
+          "f": 4500.0,
+          "q": 6.0,
+          "on": false
+        }
       ]
     },
-    "exc": { "enabled": false, "freq": 3500.0, "drive": 30.0, "mix": 10.0, "mode": "tube" },
-    "mic": { "enabled": false, "model": "none", "room": "neutral", "strength": 100.0, "proximity": 0.0 },
-    "ny": { "enabled": false, "drive": 50.0, "blend": 30.0, "tone": 40.0, "speed": 50.0 }
+    "exc": {
+      "enabled": true,
+      "freq": 3500.0,
+      "drive": 30.0,
+      "mix": 8.0,
+      "mode": "tube"
+    },
+    "mic": {
+      "enabled": false,
+      "model": "none",
+      "room": "neutral",
+      "strength": 100.0,
+      "proximity": 0.0
+    },
+    "ny": {
+      "enabled": false,
+      "drive": 50.0,
+      "blend": 30.0,
+      "tone": 40.0,
+      "speed": 50.0
+    },
+    "post_tone": true
   }
 }

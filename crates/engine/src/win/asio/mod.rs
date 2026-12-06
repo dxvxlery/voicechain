@@ -138,7 +138,7 @@ impl Ctx {
 
         let l = started.elapsed().as_secs_f32() / self.period_s;
         self.load += (l - self.load) * 0.05;
-        self.shared.meters.set_load(self.load);
+        self.shared.meters.set_load(self.load, l);
     }
 }
 
