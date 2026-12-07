@@ -15,6 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
+const AUTOSTART_ARG: &str = "--autostart";
 
 pub struct AppState {
     pub settings: settings::SettingsStore,
@@ -45,12 +46,13 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 fn main() {
-    let minimized = std::env::args().any(|a| a == "--minimized");
+    // Windows starts us with this flag at sign-in; older installs registered "--minimized".
+    let at_login = std::env::args().any(|a| a == AUTOSTART_ARG || a == "--minimized");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
+            Some(vec![AUTOSTART_ARG]),
         ))
         .plugin(hotkeys::plugin())
         .setup(move |app| {
@@ -59,15 +61,22 @@ fn main() {
             let initial = store.get();
             app.manage(AppState { settings: store, audio: audio::Audio::new(&initial), tray: tray::TrayHandles::default() });
             tray::build(&handle)?;
-            if let Err(e) = hotkeys::apply(&handle, &initial.hotkeys) {
-                eprintln!("hotkeys: {e}");
-            }
             let state = handle.state::<AppState>();
+            if let Err(e) = hotkeys::apply(&handle, &initial.hotkeys) {
+                state.settings.report(format!("Горячие клавиши не включились: {e}"));
+            }
             if let Err(e) = state.audio.start(&handle, &initial) {
-                eprintln!("audio: {e}");
+                settings::log(&format!("audio: {e}"));
             }
             meters::spawn(handle.clone());
-            if !minimized {
+            if initial.autostart {
+                // Re-register: the entry keeps pointing at this exe even after it was moved.
+                use tauri_plugin_autostart::ManagerExt;
+                if let Err(e) = handle.autolaunch().enable() {
+                    state.settings.report(format!("Не удалось обновить автозапуск: {e}"));
+                }
+            }
+            if !(at_login && initial.start_minimized) {
                 show_main_window(&handle);
             }
             Ok(())
@@ -93,8 +102,12 @@ fn main() {
             voice_match::voice_capture_cancel,
             voice_match::voice_capture_finish,
             commands::set_app_settings,
+            commands::finish_setup,
+            commands::export_presets,
+            commands::import_presets,
             commands::get_asio_info,
             commands::open_asio_panel,
+            commands::take_issues,
         ])
         .build(tauri::generate_context!())
         .expect("VoiceChain failed to start");

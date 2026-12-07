@@ -1,8 +1,11 @@
 [package]
 name = "voicechain-analysis"
-version = "0.1.0"
-edition = "2021"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
-voicechain-dsp = { path = "../dsp" }
+voicechain-dsp = { workspace = true }

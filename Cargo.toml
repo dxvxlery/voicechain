@@ -2,6 +2,34 @@
 members = ["crates/dsp", "crates/analysis", "crates/chainstate", "crates/bridge", "crates/engine", "app/src-tauri"]
 resolver = "2"
 
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+voicechain-dsp = { path = "crates/dsp" }
+voicechain-analysis = { path = "crates/analysis" }
+voicechain-chainstate = { path = "crates/chainstate" }
+voicechain-bridge = { path = "crates/bridge" }
+voicechain-engine = { path = "crates/engine" }
+
+# Shared lint levels; every crate opts in with `[lints] workspace = true`.
+# `unsafe_op_in_unsafe_fn` is not enabled yet: it still fires 4 times in the ASIO callbacks of voicechain-engine.
+[workspace.lints.rust]
+
+# DSP and the audio path are unusable unoptimized: keep them fast in dev builds too.
+[profile.dev.package.voicechain-dsp]
+opt-level = 3
+
+[profile.dev.package.voicechain-bridge]
+opt-level = 3
+
+[profile.dev.package.voicechain-engine]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

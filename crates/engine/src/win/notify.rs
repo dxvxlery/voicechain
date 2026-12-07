@@ -1,49 +1,88 @@
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, PCWSTR};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    eConsole, EDataFlow, ERole, IMMNotificationClient, IMMNotificationClient_Impl, DEVICE_STATE,
+    eCapture, eConsole, eRender, EDataFlow, ERole, IMMNotificationClient, IMMNotificationClient_Impl, DEVICE_STATE,
     DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
-use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
 use super::devices::enumerator;
 use super::{ComScope, Event};
-use crate::engine::Shared;
+use crate::engine::{Shared, StreamInfo};
 use crate::types::{DeviceRole, EngineEvent};
+
+/// Устройство, на котором работает движок.
+pub(crate) struct Watched {
+    role: DeviceRole,
+    id: String,
+    name: String,
+}
+
+impl Watched {
+    pub fn new(role: DeviceRole, info: StreamInfo) -> Self {
+        Self { role, id: info.id, name: info.name }
+    }
+}
 
 #[implement(IMMNotificationClient)]
 struct Notifier {
-    ids: Vec<(DeviceRole, String)>,
+    watched: Vec<Watched>,
+    /// Роли, открытые как «устройство по умолчанию»: при смене умолчания движок перезапускается.
+    follow: Vec<DeviceRole>,
+    reset_sent: AtomicBool,
     tx: Mutex<Sender<EngineEvent>>,
     shared: Arc<Shared>,
 }
 
 impl Notifier {
-    fn role_of(&self, id: &PCWSTR) -> Option<DeviceRole> {
+    fn find(&self, id: &PCWSTR) -> Option<&Watched> {
         let id = unsafe { id.to_string() }.ok()?;
-        self.ids.iter().find(|(_, d)| d.eq_ignore_ascii_case(&id)).map(|(r, _)| *r)
+        self.watched.iter().find(|w| w.id.eq_ignore_ascii_case(&id))
     }
 
-    fn lost(&self, role: DeviceRole) {
+    fn send(&self, ev: EngineEvent) {
         if let Ok(tx) = self.tx.lock() {
-            self.shared.report_lost(role, &tx);
+            let _ = tx.send(ev);
+        }
+    }
+
+    fn lost(&self, w: &Watched) {
+        if let Ok(tx) = self.tx.lock() {
+            self.shared.report_lost(w.role, &w.name, &tx);
         }
     }
 
     fn changed(&self) {
-        if let Ok(tx) = self.tx.lock() {
-            let _ = tx.send(EngineEvent::DevicesChanged);
+        self.send(EngineEvent::DevicesChanged);
+    }
+
+    fn default_changed(&self, flow: EDataFlow, id: &PCWSTR) {
+        let role = if flow == eCapture {
+            DeviceRole::Input
+        } else if flow == eRender {
+            DeviceRole::Monitor
+        } else {
+            return;
+        };
+        if !self.follow.contains(&role) {
+            return;
+        }
+        let new_id = if id.is_null() { String::new() } else { unsafe { id.to_string() }.unwrap_or_default() };
+        let same = self.watched.iter().any(|w| w.role == role && w.id.eq_ignore_ascii_case(&new_id));
+        if !same && !self.reset_sent.swap(true, Relaxed) {
+            self.send(EngineEvent::Reset);
         }
     }
 }
 
 impl IMMNotificationClient_Impl for Notifier_Impl {
     fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> windows::core::Result<()> {
-        match self.role_of(id) {
-            Some(role) if state != DEVICE_STATE_ACTIVE => self.lost(role),
+        match self.find(id) {
+            Some(w) if state != DEVICE_STATE_ACTIVE => self.lost(w),
             _ => self.changed(),
         }
         Ok(())
@@ -55,15 +94,16 @@ impl IMMNotificationClient_Impl for Notifier_Impl {
     }
 
     fn OnDeviceRemoved(&self, id: &PCWSTR) -> windows::core::Result<()> {
-        match self.role_of(id) {
-            Some(role) => self.lost(role),
+        match self.find(id) {
+            Some(w) => self.lost(w),
             None => self.changed(),
         }
         Ok(())
     }
 
-    fn OnDefaultDeviceChanged(&self, _flow: EDataFlow, role: ERole, _id: &PCWSTR) -> windows::core::Result<()> {
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> windows::core::Result<()> {
         if role == eConsole {
+            self.default_changed(flow, id);
             self.changed();
         }
         Ok(())
@@ -74,10 +114,17 @@ impl IMMNotificationClient_Impl for Notifier_Impl {
     }
 }
 
-pub(crate) fn run(ids: Vec<(DeviceRole, String)>, tx: Sender<EngineEvent>, shared: Arc<Shared>, stop: Arc<Event>) {
+pub(crate) fn run(
+    watched: Vec<Watched>,
+    follow: Vec<DeviceRole>,
+    tx: Sender<EngineEvent>,
+    shared: Arc<Shared>,
+    stop: Arc<Event>,
+) {
     let _com = ComScope::mta();
     let Ok(en) = enumerator() else { return };
-    let client: IMMNotificationClient = Notifier { ids, tx: Mutex::new(tx), shared }.into();
+    let notifier = Notifier { watched, follow, reset_sent: AtomicBool::new(false), tx: Mutex::new(tx), shared };
+    let client: IMMNotificationClient = notifier.into();
     if unsafe { en.RegisterEndpointNotificationCallback(&client) }.is_err() {
         return;
     }

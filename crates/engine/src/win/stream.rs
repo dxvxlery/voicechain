@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::ptr::null_mut;
 
 use windows::core::Interface;
 use windows::Win32::Foundation::S_OK;
@@ -93,20 +94,11 @@ fn open_shared(dev: &IMMDevice, name: &str) -> Result<(IAudioClient, StreamForma
     let mix = MixFormat::get(&client, name)?;
     let format = mix.parse().ok_or_else(|| EngineError::FormatUnsupported(name.to_string()))?;
 
-    if let Ok(c3) = client.cast::<IAudioClient3>() {
-        let (mut def, mut fund, mut min, mut max) = (0u32, 0u32, 0u32, 0u32);
-        let got = unsafe { c3.GetSharedModeEnginePeriod(mix.ptr(), &mut def, &mut fund, &mut min, &mut max) };
-        if got.is_ok() && min > 0 {
-            let init = unsafe {
-                c3.InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, min, mix.ptr(), None)
-            };
-            if init.is_ok() {
-                return Ok((client, format, min, false));
-            }
-        }
+    if let Some((client, period)) = open_low_latency(dev, name, client, &mix) {
+        return Ok((client, format, period, false));
     }
 
-    // После неудачного InitializeSharedAudioStream клиент нельзя инициализировать повторно — нужен новый.
+    // After a failed InitializeSharedAudioStream the client cannot be initialised again: use a new one.
     let client = activate(dev, name)?;
     unsafe {
         client.Initialize(
@@ -123,6 +115,50 @@ fn open_shared(dev: &IMMDevice, name: &str) -> Result<(IAudioClient, StreamForma
     let _ = unsafe { client.GetDevicePeriod(Some(&mut def as *mut i64), None) };
     let period = ((def.max(1) as f64 * format.rate as f64) / HNS_PER_SEC as f64).round() as u32;
     Ok((client, format, period.max(1), false))
+}
+
+/// The engine period this endpoint runs at right now (another stream may hold it).
+fn current_period(c3: &IAudioClient3) -> Option<u32> {
+    let mut fmt: *mut WAVEFORMATEX = null_mut();
+    let mut cur = 0u32;
+    let r = unsafe { c3.GetCurrentSharedModeEnginePeriod(&mut fmt, &mut cur) };
+    if !fmt.is_null() {
+        unsafe { CoTaskMemFree(Some(fmt as *const c_void)) };
+    }
+    r.ok().map(|_| cur).filter(|&c| c > 0)
+}
+
+/// IAudioClient3 low-latency shared stream (Windows 10+): the smallest engine period the driver
+/// allows instead of the default 10 ms. If another stream already locked the engine to another
+/// period, that one is tried next. `None` means "use the classic Initialize path".
+fn open_low_latency(dev: &IMMDevice, name: &str, first: IAudioClient, mix: &MixFormat) -> Option<(IAudioClient, u32)> {
+    let c3 = first.cast::<IAudioClient3>().ok()?;
+    let (mut def, mut fund, mut min, mut max) = (0u32, 0u32, 0u32, 0u32);
+    unsafe { c3.GetSharedModeEnginePeriod(mix.ptr(), &mut def, &mut fund, &mut min, &mut max) }.ok()?;
+    if min == 0 {
+        return None;
+    }
+    let mut periods = [min, 0];
+    if let Some(cur) = current_period(&c3) {
+        if cur > min && cur < def {
+            periods[1] = cur;
+        }
+    }
+    let mut fresh = Some(c3);
+    for period in periods.into_iter().filter(|&p| p > 0) {
+        let c3 = match fresh.take() {
+            Some(c) => c,
+            None => activate(dev, name).ok()?.cast::<IAudioClient3>().ok()?,
+        };
+        let init = unsafe { c3.InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, mix.ptr(), None) };
+        if init.is_ok() {
+            // Report what the engine really runs at, not what was asked for.
+            let real = current_period(&c3).unwrap_or(period);
+            let client = c3.cast::<IAudioClient>().ok()?;
+            return Some((client, real));
+        }
+    }
+    None
 }
 
 fn open_exclusive(

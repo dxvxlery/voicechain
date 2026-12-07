@@ -16,8 +16,8 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, SetEvent,
-    WaitForMultipleObjects,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, SetEvent,
+    WaitForMultipleObjects, AVRT_PRIORITY, AVRT_PRIORITY_CRITICAL, AVRT_PRIORITY_HIGH,
 };
 
 use crate::engine::Shared;
@@ -75,26 +75,58 @@ pub(crate) enum Wake {
     Stop,
     Ready,
     Timeout,
+    /// Устройство молчит ~2 с подряд: поток завис.
+    Stalled,
     Failed,
 }
 
-pub(crate) fn wait(stop: &Event, ready: &Event, ms: u32) -> Wake {
+const WAIT_MS: u32 = 500;
+const STALL_WAITS: u32 = 4;
+
+/// Ждёт остановки или события потока. `misses` — счётчик пустых ожиданий подряд между вызовами.
+pub(crate) fn wait(stop: &Event, ready: &Event, misses: &mut u32) -> Wake {
     let handles = [stop.0, ready.0];
-    let r = unsafe { WaitForMultipleObjects(&handles, false, ms) };
+    let r = unsafe { WaitForMultipleObjects(&handles, false, WAIT_MS) };
     match r.0 {
         0 => Wake::Stop,
-        1 => Wake::Ready,
-        0x102 => Wake::Timeout,
+        1 => {
+            *misses = 0;
+            Wake::Ready
+        }
+        0x102 => {
+            *misses += 1;
+            if *misses >= STALL_WAITS {
+                Wake::Stalled
+            } else {
+                Wake::Timeout
+            }
+        }
         _ => Wake::Failed,
     }
 }
 
+/// MMCSS "Pro Audio" registration of the current thread; reverted when dropped (thread exit).
 pub(crate) struct Mmcss(Option<HANDLE>);
 
 impl Mmcss {
-    pub fn pro_audio() -> Self {
+    /// Capture and monitor: a late wake-up is an audible click on the user's own ears.
+    pub fn critical() -> Self {
+        Self::pro_audio(AVRT_PRIORITY_CRITICAL)
+    }
+
+    /// Cable: buffered more deeply, so it yields to capture and monitor.
+    pub fn high() -> Self {
+        Self::pro_audio(AVRT_PRIORITY_HIGH)
+    }
+
+    fn pro_audio(priority: AVRT_PRIORITY) -> Self {
         let mut index = 0u32;
-        Mmcss(unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut index) }.ok())
+        let h = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut index) }.ok();
+        if let Some(h) = h {
+            // Failure leaves the task's default (normal) priority, which still beats non-MMCSS threads.
+            let _ = unsafe { AvSetMmThreadPriority(h, priority) };
+        }
+        Mmcss(h)
     }
 }
 
@@ -141,8 +173,8 @@ pub(crate) fn report_stream_failure(
     context: &'static str,
 ) {
     if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
-        shared.report_lost(role, events);
+        shared.report_lost(role, name, events);
     } else {
-        let _ = events.send(EngineEvent::Error(map_hr(e.code(), name, context)));
+        shared.report(role, map_hr(e.code(), name, context), events);
     }
 }

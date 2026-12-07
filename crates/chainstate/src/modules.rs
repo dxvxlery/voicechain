@@ -49,6 +49,10 @@ fn yes() -> bool {
     true
 }
 
+fn flag(v: &Value, w: &str) -> Result<bool, String> {
+    v.as_bool().ok_or_else(|| format!("{w}: true или false"))
+}
+
 macro_rules! has_enabled {
     ($($t:ty),*) => {$(
         impl $t {
@@ -91,11 +95,14 @@ pub struct Gate {
     pub att: f32,
     pub hold: f32,
     pub rel: f32,
+    /// The threshold follows the noise floor: floor + `margin` dB (`thr` is then ignored).
+    pub auto: bool,
+    pub margin: f32,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Self { enabled: true, thr: -50.0, range: -24.0, att: 0.5, hold: 60.0, rel: 150.0 }
+        Self { enabled: true, thr: -50.0, range: -24.0, att: 0.5, hold: 60.0, rel: 150.0, auto: false, margin: 10.0 }
     }
 }
 
@@ -105,7 +112,18 @@ module!(Gate {
     "att" => att in 0.1 .. 20.0,
     "hold" => hold in 0.0 .. 300.0,
     "rel" => rel in 10.0 .. 1000.0,
+    "margin" => margin in 3.0 .. 30.0,
 });
+
+impl Gate {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "auto" => self.auto = flag(v, w)?,
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -115,15 +133,17 @@ pub struct Nr {
     pub sens: f32,
     /// Runs after the compressors (as in an Audition rack) instead of at the start.
     pub post: bool,
+    /// How much deeper the neural hint may cut, %. 0: the classic denoiser alone.
+    pub ai: f32,
 }
 
 impl Default for Nr {
     fn default() -> Self {
-        Self { enabled: true, amt: 40.0, sens: 50.0, post: false }
+        Self { enabled: true, amt: 40.0, sens: 50.0, post: false, ai: 0.0 }
     }
 }
 
-module!(Nr { "amt" => amt in 0.0 .. 100.0, "sens" => sens in 0.0 .. 100.0 });
+module!(Nr { "amt" => amt in 0.0 .. 100.0, "sens" => sens in 0.0 .. 100.0, "ai" => ai in 0.0 .. 100.0 });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -152,11 +172,25 @@ pub struct Deess {
     pub width: f32,
     pub att: f32,
     pub rel: f32,
+    /// What triggers it: the band's level (`thr`) or its share of the whole voice (`share`),
+    /// which does not depend on how loud the speaker is.
+    pub det: DeessDet,
+    pub share: f32,
+    /// The centre follows the sibilance peak between 4 and 10 kHz.
+    pub auto: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeessDet {
+    #[default]
+    Level,
+    Ratio,
 }
 
 impl Default for Deess {
     fn default() -> Self {
-        Self { enabled: true, thr: -24.0, freq: 6500.0, range: -6.0, width: 1.0, att: 0.5, rel: 60.0 }
+        Self { enabled: true, thr: -24.0, freq: 6500.0, range: -6.0, width: 1.0, att: 0.5, rel: 60.0, det: DeessDet::Level, share: -10.0, auto: false }
     }
 }
 
@@ -167,7 +201,19 @@ module!(Deess {
     "width" => width in 0.3 .. 3.0,
     "att" => att in 0.1 .. 300.0,
     "rel" => rel in 5.0 .. 500.0,
+    "share" => share in -30.0 .. 0.0,
 });
+
+impl Deess {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "det" => self.det = parse(v, || format!("{w}: level или ratio"))?,
+            "auto" => self.auto = flag(v, w)?,
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Band {
@@ -268,6 +314,13 @@ pub struct Mb {
     pub mix: f32,
     pub out: f32,
     pub det: MbDet,
+    /// A band is pulled down by at least this share of its most compressed neighbour, %.
+    pub link: f32,
+    /// Upward compression of quiet passages: at most this many dB, below `upthr`; nothing is
+    /// raised while the input is under `upgate` (pauses).
+    pub up: f32,
+    pub upthr: f32,
+    pub upgate: f32,
 }
 
 impl Default for Mb {
@@ -280,6 +333,10 @@ impl Default for Mb {
             mix: 100.0,
             out: 0.0,
             det: MbDet::Peak,
+            link: 0.0,
+            up: 0.0,
+            upthr: -40.0,
+            upgate: -60.0,
         }
     }
 }
@@ -295,11 +352,15 @@ pub struct Comp {
     pub knee: f32,
     pub makeup: f32,
     pub mix: f32,
+    /// Program-dependent release, %: 0 plain, 50 two-stage, 100 strongest.
+    pub autorel: f32,
+    /// High-pass in front of the detector, Hz; below 20 it is off.
+    pub schpf: f32,
 }
 
 impl Default for Comp {
     fn default() -> Self {
-        Self { enabled: true, thr: -22.0, ratio: 3.0, att: 5.0, rel: 120.0, knee: 6.0, makeup: 4.0, mix: 100.0 }
+        Self { enabled: true, thr: -22.0, ratio: 3.0, att: 5.0, rel: 120.0, knee: 6.0, makeup: 4.0, mix: 100.0, autorel: 50.0, schpf: 100.0 }
     }
 }
 
@@ -311,6 +372,8 @@ module!(Comp {
     "knee" => knee in 0.0 .. 18.0,
     "makeup" => makeup in 0.0 .. 24.0,
     "mix" => mix in 0.0 .. 100.0,
+    "autorel" => autorel in 0.0 .. 100.0,
+    "schpf" => schpf in 0.0 .. 300.0,
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,15 +414,21 @@ pub struct Lim {
     pub ceil: f32,
     pub rel: f32,
     pub look: f32,
+    /// Also catch the peaks between samples.
+    pub tp: bool,
+    /// The gain stays down this long after a peak, ms: no ripple on low voices.
+    pub hold: f32,
+    /// Without look-ahead: a soft anti-aliased clipper instead of a hard gain snap.
+    pub clip: bool,
 }
 
 impl Default for Lim {
     fn default() -> Self {
-        Self { enabled: true, ceil: -1.0, rel: 50.0, look: 0.0 }
+        Self { enabled: true, ceil: -1.0, rel: 50.0, look: 0.0, tp: true, hold: 10.0, clip: false }
     }
 }
 
-module!(Lim { "ceil" => ceil in -12.0 .. 0.0, "rel" => rel in 5.0 .. 500.0 });
+module!(Lim { "ceil" => ceil in -12.0 .. 0.0, "rel" => rel in 5.0 .. 500.0, "hold" => hold in 0.0 .. 20.0 });
 
 /// Breath control. `amt` 100 turns a breath down by 20 dB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +504,8 @@ pub struct Res {
     pub sens: f32,
     pub speed: f32,
     pub bands: [ResBandState; RES_BANDS],
+    /// Bands that are off follow the steady rings found automatically.
+    pub auto: bool,
 }
 
 impl Default for Res {
@@ -445,6 +516,7 @@ impl Default for Res {
             sens: 50.0,
             speed: 50.0,
             bands: std::array::from_fn(|i| ResBandState { f: DEFAULT_RES_FREQS[i], q: 6.0, on: false }),
+            auto: false,
         }
     }
 }
@@ -535,7 +607,7 @@ macro_rules! no_extra {
     )*};
 }
 
-no_extra!(Gate, Deess, Comp, BreathState, Lev, NyState);
+no_extra!(Comp, BreathState, Lev, NyState);
 
 impl Nr {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
@@ -587,7 +659,14 @@ impl Eq {
     }
 }
 
-module!(Mb { "mix" => mix in 0.0 .. 100.0, "out" => out in -24.0 .. 24.0 } first: ["count"]);
+module!(Mb {
+    "mix" => mix in 0.0 .. 100.0,
+    "out" => out in -24.0 .. 24.0,
+    "link" => link in 0.0 .. 100.0,
+    "up" => up in 0.0 .. 18.0,
+    "upthr" => upthr in -70.0 .. -10.0,
+    "upgate" => upgate in -90.0 .. -30.0,
+} first: ["count"]);
 
 impl Mb {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
@@ -643,6 +722,8 @@ impl Lim {
         match key {
             // Look-ahead snaps to the lengths the limiter has: off, 0.5, 1, 3, 5, 7 ms.
             "look" => self.look = Lookahead::nearest(num(v, w)?).ms(),
+            "tp" => self.tp = flag(v, w)?,
+            "clip" => self.clip = flag(v, w)?,
             _ => return Err(unknown(w)),
         }
         Ok(())
@@ -668,6 +749,7 @@ impl Res {
                     *slot = b;
                 }
             }
+            "auto" => self.auto = flag(v, w)?,
             _ => return Err(unknown(w)),
         }
         Ok(())

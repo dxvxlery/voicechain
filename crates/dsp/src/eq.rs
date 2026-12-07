@@ -1,5 +1,6 @@
 use crate::util::{
-    bandpass, clamp_or, db_to_amp40, high_shelf_amp, highpass, low_shelf_amp, lowpass, peaking_amp, Angle, Biquad, Smoother,
+    bandpass_64, clamp_or, db_to_amp40, high_shelf_amp_64, highpass_64, low_shelf_amp_64, lowpass_64, peaking_amp_64, Angle,
+    Smoother, TptBiquad, TptCoefs,
 };
 use crate::Module;
 
@@ -54,7 +55,7 @@ struct BandState {
     log_freq: Smoother,
     gain: Smoother,
     log_q: Smoother,
-    filter: Biquad,
+    filter: TptBiquad,
     live: bool,
 }
 
@@ -65,7 +66,7 @@ impl BandState {
             log_freq: Smoother::new(band.freq_hz.log2()),
             gain: Smoother::new(band.gain_db),
             log_q: Smoother::new(band.q.log2()),
-            filter: Biquad::default(),
+            filter: TptBiquad::default(),
             live: false,
         }
     }
@@ -74,24 +75,27 @@ impl BandState {
         self.log_freq.is_settled() && self.gain.is_settled() && self.log_q.is_settled()
     }
 
-    fn design(&mut self, sample_rate: f32) {
+    /// Designs the band for the current knob values; `glide` spreads the change over that many
+    /// samples (one control block), so a dragged knob sweeps smoothly instead of in steps.
+    fn design(&mut self, sample_rate: f32, glide: usize) {
         let a = Angle::new(sample_rate, self.log_freq.value().exp2());
         let alpha = a.alpha(self.log_q.value().exp2());
         let amp = db_to_amp40(self.gain.value());
-        self.filter.set(match self.kind {
-            Kind::LowShelf => low_shelf_amp(a.cos, alpha, amp),
-            Kind::Bell => peaking_amp(a.cos, alpha, amp),
-            Kind::HighShelf => high_shelf_amp(a.cos, alpha, amp),
-        });
+        let c = match self.kind {
+            Kind::LowShelf => low_shelf_amp_64(a.cos, alpha, amp),
+            Kind::Bell => peaking_amp_64(a.cos, alpha, amp),
+            Kind::HighShelf => high_shelf_amp_64(a.cos, alpha, amp),
+        };
+        self.filter.glide(TptCoefs::from_biquad(c), glide);
     }
 
-    fn solo_coefs(&self, sample_rate: f32) -> crate::util::Coefs {
+    fn solo_coefs(&self, sample_rate: f32) -> TptCoefs {
         let a = Angle::new(sample_rate, self.log_freq.value().exp2());
-        match self.kind {
-            Kind::LowShelf => lowpass(a, SHELF_SOLO_Q),
-            Kind::HighShelf => highpass(a, SHELF_SOLO_Q),
-            Kind::Bell => bandpass(a, self.log_q.value().exp2().max(0.3)),
-        }
+        TptCoefs::from_biquad(match self.kind {
+            Kind::LowShelf => lowpass_64(a, SHELF_SOLO_Q),
+            Kind::HighShelf => highpass_64(a, SHELF_SOLO_Q),
+            Kind::Bell => bandpass_64(a, self.log_q.value().exp2().max(0.3)),
+        })
     }
 }
 
@@ -99,7 +103,7 @@ pub struct Equalizer {
     params: EqParams,
     sample_rate: f32,
     bands: [BandState; 4],
-    solo_filter: Biquad,
+    solo_filter: TptBiquad,
     solo_band: Option<usize>,
     solo_mix: f32,
     solo_step: f32,
@@ -112,7 +116,7 @@ impl Equalizer {
             params,
             sample_rate,
             bands: std::array::from_fn(|i| BandState::new(KINDS[i], params.bands[i])),
-            solo_filter: Biquad::default(),
+            solo_filter: TptBiquad::default(),
             solo_band: None,
             solo_mix: 0.0,
             solo_step: 1.0,
@@ -133,7 +137,7 @@ impl Equalizer {
         }
         let Some(i) = self.solo_band else { return };
         if moved[i] {
-            self.solo_filter.set(self.bands[i].solo_coefs(self.sample_rate));
+            self.solo_filter.glide(self.bands[i].solo_coefs(self.sample_rate), CTRL);
         }
         let target = if want == Some(i) { 1.0 } else { 0.0 };
         if self.solo_mix == 1.0 && target == 1.0 {
@@ -198,7 +202,7 @@ impl Module for Equalizer {
             b.log_freq.snap();
             b.gain.snap();
             b.log_q.snap();
-            b.design(sr);
+            b.design(sr, 0);
             b.filter.reset();
             b.live = b.gain.value() != 0.0;
         }
@@ -220,7 +224,7 @@ impl Module for Equalizer {
                     b.log_freq.next();
                     b.gain.next();
                     b.log_q.next();
-                    b.design(sr);
+                    b.design(sr, CTRL);
                 }
                 if b.gain.value() == 0.0 {
                     if b.live {

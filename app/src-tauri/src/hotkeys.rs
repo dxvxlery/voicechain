@@ -33,14 +33,15 @@ pub fn plugin() -> TauriPlugin<Wry> {
 }
 
 pub fn validate(keys: &Hotkeys) -> Result<(), String> {
-    let a = keys.mute_cable.trim();
-    let b = keys.bypass.trim();
-    for k in [a, b] {
-        if !k.is_empty() && k.parse::<Shortcut>().is_err() {
-            return Err(format!("Не понимаю сочетание «{k}». Пример: Ctrl+Alt+M"));
+    let mut parsed = [None, None];
+    for (slot, text) in parsed.iter_mut().zip([&keys.mute_cable, &keys.bypass]) {
+        let k = text.trim();
+        if !k.is_empty() {
+            *slot = Some(k.parse::<Shortcut>().map_err(|_| format!("Не понимаю сочетание «{k}». Пример: Ctrl+Alt+M"))?);
         }
     }
-    if !a.is_empty() && a.eq_ignore_ascii_case(b) {
+    // Parsed, so «Ctrl+Alt+M» and «alt+ctrl+m» are one shortcut.
+    if parsed[0].is_some() && parsed[0] == parsed[1] {
         return Err("Одно сочетание назначено на два действия".into());
     }
     Ok(())
@@ -61,5 +62,23 @@ pub fn apply(app: &AppHandle, keys: &Hotkeys) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("Сочетание уже занято другой программой: {}", busy.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(a: &str, b: &str) -> Hotkeys {
+        Hotkeys { mute_cable: a.into(), bypass: b.into() }
+    }
+
+    #[test]
+    fn same_shortcut_in_another_order_is_refused() {
+        assert!(validate(&keys("Ctrl+Alt+M", "Alt+Ctrl+M")).is_err());
+        assert!(validate(&keys("Ctrl+Alt+M", "ctrl+alt+m")).is_err());
+        assert!(validate(&keys("Ctrl+Alt+M", "Ctrl+Alt+B")).is_ok());
+        assert!(validate(&keys("", "")).is_ok());
+        assert!(validate(&keys("Ctrl+Alt+Nope", "")).is_err());
     }
 }

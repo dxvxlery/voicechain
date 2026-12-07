@@ -76,7 +76,7 @@ pub(crate) fn parse_format(b: &[u8]) -> Option<StreamFormat> {
         }
         _ => return None,
     };
-    if channels == 0 || block_align == 0 || block_align % channels != 0 {
+    if channels == 0 || block_align == 0 || !block_align.is_multiple_of(channels) {
         return None;
     }
     let kind = match (float, block_align / channels) {

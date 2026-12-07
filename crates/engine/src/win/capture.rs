@@ -45,6 +45,7 @@ fn open_capture(
 
 pub(crate) fn run(setup: CaptureSetup) {
     let _com = ComScope::mta();
+    crate::fpu::denormals_off();
     let CaptureSetup {
         device_id,
         channel,
@@ -67,7 +68,14 @@ pub(crate) fn run(setup: CaptureSetup) {
         }
     };
     let rate = st.format.rate;
-    let info = StreamInfo { id: st.id.clone(), rate, period: st.period_frames, target_fill: 0 };
+    let info = StreamInfo {
+        id: st.id.clone(),
+        name: st.name.clone(),
+        rate,
+        period: st.period_frames,
+        latency: st.period_frames,
+        target_fill: 0,
+    };
     if init.send(Ok(info)).is_err() {
         return;
     }
@@ -83,19 +91,25 @@ pub(crate) fn run(setup: CaptureSetup) {
     let mut first_packet = true;
     let discontinuity = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32;
     let silent = AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
+    let mut misses = 0u32;
 
-    let _mmcss = Mmcss::pro_audio();
+    let _mmcss = Mmcss::critical();
     if let Err(e) = unsafe { st.client.Start() } {
-        let _ = events.send(EngineEvent::Error(map_hr(e.code(), &st.name, "Start(capture)")));
+        shared.report(DeviceRole::Input, map_hr(e.code(), &st.name, "Start(capture)"), &events);
         return;
     }
 
     'run: loop {
-        match wait(&stop, &st.event, 2000) {
+        match wait(&stop, &st.event, &mut misses) {
             Wake::Stop => break,
             Wake::Timeout => continue,
+            Wake::Stalled => {
+                shared.report(DeviceRole::Input, EngineError::Stalled(st.name.clone()), &events);
+                break;
+            }
             Wake::Failed => {
-                let _ = events.send(EngineEvent::Error(EngineError::Os { context: "WaitForMultipleObjects", code: -1 }));
+                let e = EngineError::Os { context: "WaitForMultipleObjects", code: -1 };
+                shared.report(DeviceRole::Input, e, &events);
                 break;
             }
             Wake::Ready => {}

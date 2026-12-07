@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VoiceChain",
-  "version": "0.1.0",
   "identifier": "app.voicechain.desktop",
   "build": {
     "frontendDist": "../ui"

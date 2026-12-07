@@ -1,3 +1,4 @@
+use crate::interp::SincInterp;
 use crate::ring::Consumer;
 
 const CHUNK: usize = 256;
@@ -24,7 +25,7 @@ pub struct DriftResampler {
     integ: f64,
     fill_lp: f64,
     running: bool,
-    hist: [f32; 4],
+    interp: SincInterp,
     frac: f64,
     inbuf: Vec<f32>,
     in_r: usize,
@@ -53,7 +54,7 @@ impl DriftResampler {
             integ: 0.0,
             fill_lp: target_fill as f64,
             running: false,
-            hist: [0.0; 4],
+            interp: SincInterp::new(base),
             frac: 0.0,
             inbuf: vec![0.0; cap],
             in_r: 0,
@@ -67,7 +68,7 @@ impl DriftResampler {
 
     pub fn reset(&mut self) {
         self.running = false;
-        self.hist = [0.0; 4];
+        self.interp.clear();
         self.frac = 0.0;
         self.in_r = 0;
         self.in_w = 0;
@@ -103,8 +104,7 @@ impl DriftResampler {
             let need = (self.frac + (end - pos) as f64 * step).floor() as usize + 2;
             self.refill(src, need);
             for j in pos..end {
-                let [a, b, c, d] = self.hist;
-                let mut y = hermite(a, b, c, d, self.frac as f32);
+                let mut y = self.interp.sample(self.frac);
                 if self.fade_pos < self.fade_len {
                     y *= self.fade_pos as f32 / self.fade_len as f32;
                     self.fade_pos += 1;
@@ -118,7 +118,7 @@ impl DriftResampler {
                     }
                     let s = self.inbuf[self.in_r];
                     self.in_r += 1;
-                    self.hist = [self.hist[1], self.hist[2], self.hist[3], s];
+                    self.interp.push(s);
                     self.frac -= 1.0;
                 }
                 if starved {
@@ -139,7 +139,7 @@ impl DriftResampler {
             self.decay_left = self.fade_len;
             self.write_decay(&mut out[pos..]);
             self.running = false;
-            self.hist = [0.0; 4];
+            self.interp.clear();
             self.frac = 0.0;
             self.fade_pos = 0;
             return self.stats(true, fill);
@@ -152,7 +152,7 @@ impl DriftResampler {
             self.in_r += local;
             excess -= local;
             src.skip(excess);
-            self.hist = [0.0; 4];
+            self.interp.clear();
             self.frac = 0.0;
             self.fade_pos = 0;
             self.fill_lp = self.target as f64;
@@ -186,7 +186,7 @@ impl DriftResampler {
 
     fn start(&mut self, fill: usize) {
         self.running = true;
-        self.hist = [0.0; 4];
+        self.interp.clear();
         self.frac = 0.0;
         self.fade_pos = 0;
         self.fill_lp = fill as f64;
@@ -223,14 +223,4 @@ fn fade_out_tail(buf: &mut [f32], fade_len: usize) {
     for k in 0..m {
         buf[n - m + k] *= (m - k) as f32 / (m + 1) as f32;
     }
-}
-
-#[inline]
-fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
-    let c = (x1 - xm1) * 0.5;
-    let v = x0 - x1;
-    let w = c + v;
-    let a = w + v + (x2 - x0) * 0.5;
-    let b = w + a;
-    ((a * t - b) * t + c) * t + x0
 }

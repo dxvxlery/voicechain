@@ -1,6 +1,6 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use crate::util::{clamp_or, highpass, highpass1, Angle, Biquad, Smoother};
+use crate::util::{clamp_or, highpass1_64, highpass_64, Angle, Smoother, TptBiquad, TptCoefs};
 use crate::Module;
 
 const CTRL: usize = 32;
@@ -33,9 +33,9 @@ pub struct HighPass {
     params: HighPassParams,
     sample_rate: f32,
     log_freq: Smoother,
-    stages: [Biquad; 2],
+    stages: [TptBiquad; 2],
     count: usize,
-    old: [Biquad; 2],
+    old: [TptBiquad; 2],
     old_count: usize,
     fade: f32,
     fade_step: f32,
@@ -44,7 +44,7 @@ pub struct HighPass {
 }
 
 #[inline]
-fn cascade(stages: &mut [Biquad], x: f32) -> f32 {
+fn cascade(stages: &mut [TptBiquad], x: f32) -> f32 {
     stages.iter_mut().fold(x, |v, s| s.tick(v))
 }
 
@@ -55,9 +55,9 @@ impl HighPass {
             params,
             sample_rate,
             log_freq: Smoother::new(params.freq_hz.log2()),
-            stages: [Biquad::default(); 2],
+            stages: [TptBiquad::default(); 2],
             count: 1,
-            old: [Biquad::default(); 2],
+            old: [TptBiquad::default(); 2],
             old_count: 1,
             fade: 1.0,
             fade_step: 1.0,
@@ -68,26 +68,21 @@ impl HighPass {
         h
     }
 
-    fn design(&mut self) {
+    /// Designs the stages for the current frequency. `glide` spreads the change over one
+    /// control block, so a swept cutoff moves without steps.
+    fn design(&mut self, glide: usize) {
         let sr = self.sample_rate;
         let f = self.log_freq.value().exp2();
         let a = Angle::new(sr, f);
-        match self.params.slope {
-            Slope::Db12 => {
-                self.stages[0].set(highpass(a, FRAC_1_SQRT_2));
-                self.count = 1;
-            }
-            Slope::Db18 => {
-                self.stages[0].set(highpass1(sr, f));
-                self.stages[1].set(highpass(a, 1.0));
-                self.count = 2;
-            }
-            Slope::Db24 => {
-                self.stages[0].set(highpass(a, 0.541_196_1));
-                self.stages[1].set(highpass(a, 1.306_563));
-                self.count = 2;
-            }
+        let (c, count) = match self.params.slope {
+            Slope::Db12 => ([highpass_64(a, FRAC_1_SQRT_2), highpass_64(a, FRAC_1_SQRT_2)], 1),
+            Slope::Db18 => ([highpass1_64(sr, f), highpass_64(a, 1.0)], 2),
+            Slope::Db24 => ([highpass_64(a, 0.541_196_1), highpass_64(a, 1.306_563)], 2),
+        };
+        for (s, c) in self.stages.iter_mut().zip(c) {
+            s.glide(TptCoefs::from_biquad(c), glide);
         }
+        self.count = count;
     }
 
     /// Runs the freshly designed stages over the kept input so their state matches the signal.
@@ -124,7 +119,7 @@ impl Module for HighPass {
             self.old = self.stages;
             self.old_count = self.count;
             self.params.slope = p.slope;
-            self.design();
+            self.design(0);
             for s in self.stages.iter_mut() {
                 s.reset();
             }
@@ -139,7 +134,7 @@ impl Module for HighPass {
 
     fn reset(&mut self) {
         self.log_freq.snap();
-        self.design();
+        self.design(0);
         for s in self.stages.iter_mut() {
             s.reset();
         }
@@ -160,7 +155,7 @@ impl Module for HighPass {
         for chunk in buf.chunks_mut(CTRL) {
             if !self.log_freq.is_settled() {
                 self.log_freq.next();
-                self.design();
+                self.design(CTRL);
             }
             let count = self.count;
             if self.fade < 1.0 {

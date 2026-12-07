@@ -1,5 +1,5 @@
-use crate::compressor::static_reduction;
-use crate::util::{allpass, db_to_lin, flush, highpass, lin_to_db, lowpass, one_pole_coef, Angle, Biquad, Smoother};
+use crate::compressor::{static_reduction, Quadrature};
+use crate::util::{allpass, clamp_or, db_to_lin, flush, highpass, lin_to_db, lowpass, one_pole_coef, power_to_db, Angle, Biquad, Smoother};
 use crate::Module;
 
 pub const MB_MAX_BANDS: usize = 6;
@@ -17,6 +17,14 @@ const X_MAX_HZ: f32 = 16_000.0;
 /// release starts at once and its distortion falls ~12 dB/oct (-26 dBc at 50 Hz, -84 at
 /// 1 kHz), which a 1 ms mean square followed by the band's attack/release reproduces.
 const RMS_MS: f32 = 1.0;
+/// Upward compression listens to a slower, ripple-free level (mean of the analytic power)
+/// so the boost does not wobble with the waveform; 2:1 below its threshold.
+const UP_RMS_MS: f32 = 10.0;
+const UP_SLOPE: f32 = 0.5;
+/// Presence detector for the upward boost: broadband level with this much hysteresis.
+const PRESENCE_MS: f32 = 10.0;
+const PRESENCE_HYST_DB: f32 = 3.0;
+pub const MB_MAX_UPWARD_DB: f32 = 18.0;
 
 /// What a band's compressor listens to. `Peak` follows every wave peak and presses
 /// harder on spiky speech; `Rms` follows the average energy, as broadcast multiband
@@ -55,6 +63,17 @@ pub struct MultibandParams {
     pub output_db: f32,
     pub detector: MbDetector,
     pub solo: Option<usize>,
+    /// Share of a neighbouring band's reduction a band takes on, 0–100 %. A band pressed
+    /// hard next to untouched ones sounds like a notch; linking spreads the dip.
+    pub link: f32,
+    /// Upward compression: largest boost for quiet passages, dB (0–18, 0 = off). Each band
+    /// below `upward_threshold_db` is raised 2:1, up to this much.
+    pub upward_db: f32,
+    /// Band level (dBFS, sine peak) under which the upward boost starts, −70…−10.
+    pub upward_threshold_db: f32,
+    /// Broadband input level (dBFS) under which the signal counts as a pause: the boost
+    /// stops growing and fades, so noise between words is not raised. −90…−30.
+    pub upward_gate_db: f32,
 }
 
 pub fn default_crossovers(bands: usize) -> [f32; MAX_X] {
@@ -75,6 +94,10 @@ impl Default for MultibandParams {
             output_db: 0.0,
             detector: MbDetector::Peak,
             solo: None,
+            link: 0.0,
+            upward_db: 0.0,
+            upward_threshold_db: -40.0,
+            upward_gate_db: -60.0,
         }
     }
 }
@@ -116,6 +139,10 @@ struct BandState {
     weight: f32,
     /// Mean square for the RMS detector.
     ms: f32,
+    /// Upward boost in dB (≥ 0) and the mean analytic power it listens to.
+    up: f32,
+    up_ms: f32,
+    quad: Quadrature,
 }
 
 impl Default for BandState {
@@ -132,6 +159,9 @@ impl Default for BandState {
             makeup: Smoother::new(0.0),
             weight: 1.0,
             ms: 0.0,
+            up: 0.0,
+            up_ms: 0.0,
+            quad: Quadrature::new(),
         }
     }
 }
@@ -151,6 +181,10 @@ pub struct Multiband {
     fade_step: f32,
     rms_coef: f32,
     tmp: [f32; MB_MAX_BANDS],
+    up_coef: f32,
+    presence_coef: f32,
+    presence_ms: f32,
+    present: bool,
 }
 
 impl Multiband {
@@ -170,6 +204,10 @@ impl Multiband {
             fade_step: 1.0,
             rms_coef: 1.0,
             tmp: [0.0; MB_MAX_BANDS],
+            up_coef: 1.0,
+            presence_coef: 1.0,
+            presence_ms: 0.0,
+            present: false,
         };
         m.set_sample_rate(sample_rate);
         m
@@ -180,6 +218,15 @@ impl Multiband {
         let mut out = [0.0; MB_MAX_BANDS];
         for (j, o) in out.iter_mut().enumerate().take(self.n) {
             *o = self.bands[j].gr;
+        }
+        out
+    }
+
+    /// Current upward boost of every band in dB (positive), zero for bands not in use.
+    pub fn band_upward_gain_db(&self) -> [f32; MB_MAX_BANDS] {
+        let mut out = [0.0; MB_MAX_BANDS];
+        for (j, o) in out.iter_mut().enumerate().take(self.n) {
+            *o = self.bands[j].up;
         }
         out
     }
@@ -234,10 +281,20 @@ impl Multiband {
             let b = &mut self.bands[j];
             b.gr = 0.0;
             b.ms = 0.0;
+            b.up = 0.0;
             b.makeup.snap();
             b.gain = db_to_lin(b.makeup.value());
             b.weight = w;
         }
+    }
+
+    fn clear_upward(&mut self) {
+        for b in self.bands.iter_mut() {
+            b.up_ms = 0.0;
+            b.quad.reset();
+        }
+        self.presence_ms = 0.0;
+        self.present = false;
     }
 
     fn switch_bands(&mut self) {
@@ -247,6 +304,7 @@ impl Multiband {
             self.xo[k].snap();
         }
         self.clear_state();
+        self.clear_upward();
         self.design();
     }
 
@@ -274,6 +332,8 @@ impl Module for Multiband {
         self.out_gain.set_time(GLIDE_MS, sample_rate);
         self.fade_step = 1.0 / (FADE_MS * 0.001 * sample_rate).max(1.0);
         self.rms_coef = one_pole_coef(RMS_MS, sample_rate);
+        self.up_coef = one_pole_coef(UP_RMS_MS, sample_rate);
+        self.presence_coef = one_pole_coef(PRESENCE_MS, sample_rate);
         let p = self.params;
         self.set_params(&p);
         self.reset();
@@ -281,6 +341,7 @@ impl Module for Multiband {
 
     fn set_params(&mut self, p: &MultibandParams) {
         let bands = p.bands.clamp(MB_MIN_BANDS, MB_MAX_BANDS);
+        let upward_was_off = !(self.params.upward_db > 0.0);
         let mut band = p.band;
         for b in band.iter_mut() {
             let fin = |v: f32, d: f32| if v.is_finite() { v } else { d };
@@ -298,6 +359,10 @@ impl Module for Multiband {
             output_db: if p.output_db.is_finite() { p.output_db.clamp(-24.0, 24.0) } else { 0.0 },
             detector: p.detector,
             solo: p.solo.filter(|&s| s < bands),
+            link: clamp_or(p.link, 0.0, 100.0, 0.0),
+            upward_db: clamp_or(p.upward_db, 0.0, MB_MAX_UPWARD_DB, 0.0),
+            upward_threshold_db: clamp_or(p.upward_threshold_db, -70.0, -10.0, -40.0),
+            upward_gate_db: clamp_or(p.upward_gate_db, -90.0, -30.0, -60.0),
         };
         if bands == self.n {
             for k in 0..bands - 1 {
@@ -309,6 +374,10 @@ impl Module for Multiband {
         }
         self.mix.set_target(self.params.mix);
         self.out_gain.set_target(db_to_lin(self.params.output_db));
+        if upward_was_off && self.params.upward_db > 0.0 {
+            // Stale detector state from an earlier run would give a wrong first boost.
+            self.clear_upward();
+        }
     }
 
     fn params(&self) -> MultibandParams {
@@ -343,6 +412,26 @@ impl Module for Multiband {
             let step = self.fade_step;
             let rms = self.params.detector == MbDetector::Rms;
             let rms_coef = self.rms_coef;
+            let link = self.params.link * 0.01;
+            let upward_db = self.params.upward_db;
+            let upward = upward_db > 0.0 || self.bands.iter().take(n).any(|b| b.up > 0.0);
+            let up_threshold = self.params.upward_threshold_db;
+            let up_coef = self.up_coef;
+            let presence_coef = self.presence_coef;
+            // Gate on the mean square, scaled to read as a sine peak like the thresholds.
+            let gate_open = 0.5 * db_to_lin(2.0 * self.params.upward_gate_db);
+            let gate_close = 0.5 * db_to_lin(2.0 * (self.params.upward_gate_db - PRESENCE_HYST_DB));
+            // The boost each band aims at, from its level at the start of this control
+            // block (one log per band per block); `None` while the input is in a pause.
+            let mut up_want = [None; MB_MAX_BANDS];
+            if upward {
+                for (w, b) in up_want.iter_mut().zip(self.bands.iter()).take(n) {
+                    if self.present && b.enabled {
+                        let level = power_to_db(2.0 * b.up_ms);
+                        *w = Some(((up_threshold - level) * UP_SLOPE).clamp(0.0, upward_db));
+                    }
+                }
+            }
 
             for x in chunk.iter_mut() {
                 let dry = *x;
@@ -361,8 +450,15 @@ impl Module for Multiband {
                 }
                 self.tmp[n - 1] = rest;
 
-                let mix = self.mix.next();
-                let mut wet = 0.0;
+                if upward {
+                    self.presence_ms += (dry * dry - self.presence_ms) * presence_coef;
+                    if !self.presence_ms.is_finite() {
+                        self.presence_ms = 0.0;
+                    }
+                    self.present = self.presence_ms > if self.present { gate_close } else { gate_open };
+                }
+
+                let mut tg = [0.0f32; MB_MAX_BANDS];
                 for (j, b) in self.bands.iter_mut().enumerate().take(n) {
                     let v = self.tmp[j];
                     let a = if rms {
@@ -371,22 +467,62 @@ impl Module for Multiband {
                     } else {
                         v.abs()
                     };
-                    let target = if !b.enabled || a <= b.quiet {
+                    tg[j] = if !b.enabled || a <= b.quiet {
                         0.0
                     } else {
                         static_reduction(lin_to_db(a), b.threshold, KNEE_DB, b.slope)
                     };
+                }
+                if link > 0.0 {
+                    let own = tg;
+                    for j in 0..n {
+                        let left = if j > 0 { own[j - 1] } else { 0.0 };
+                        let right = if j + 1 < n { own[j + 1] } else { 0.0 };
+                        if self.bands[j].enabled {
+                            tg[j] = own[j].max(link * left.max(right));
+                        }
+                    }
+                }
+
+                let mix = self.mix.next();
+                let mut wet = 0.0;
+                for (j, b) in self.bands.iter_mut().enumerate().take(n) {
+                    let v = self.tmp[j];
+                    let target = tg[j];
                     let makeup_settled = b.makeup.is_settled();
                     let makeup = b.makeup.next();
+                    let mut changed = !makeup_settled;
                     if target != b.gr {
                         let d = target - b.gr;
                         b.gr += d * if d > 0.0 { b.attack } else { b.release };
                         if b.gr < 1e-6 {
                             b.gr = 0.0;
                         }
-                        b.gain = db_to_lin(makeup - b.gr);
-                    } else if !makeup_settled {
-                        b.gain = db_to_lin(makeup - b.gr);
+                        changed = true;
+                    }
+                    if upward {
+                        let env2 = b.quad.tick(v);
+                        b.up_ms += (0.5 * env2 - b.up_ms) * up_coef;
+                        if !b.up_ms.is_finite() {
+                            b.up_ms = 0.0;
+                            b.quad.reset();
+                        }
+                        // Grows only while the input is present; in a pause it fades at
+                        // the release speed instead of lifting the noise floor.
+                        let (want, coef) = match up_want[j] {
+                            Some(w) => (w, if w < b.up { b.attack } else { b.release }),
+                            None => (0.0, b.release),
+                        };
+                        if want != b.up {
+                            b.up += (want - b.up) * coef;
+                            if b.up < 1e-6 && want == 0.0 {
+                                b.up = 0.0;
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        b.gain = db_to_lin(makeup - b.gr + b.up);
                     }
                     let w = weights[j];
                     if b.weight != w {
@@ -408,6 +544,8 @@ impl Module for Multiband {
         }
         for b in self.bands.iter_mut() {
             b.ms = flush(b.ms);
+            b.up_ms = flush(b.up_ms);
+            b.quad.flush();
         }
         self.flush();
     }

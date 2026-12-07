@@ -185,7 +185,13 @@ macro_rules! oversampled_module {
 
         impl $name {
             pub fn new(sample_rate: f32) -> Self {
-                Self(crate::oversample::Oversampled::new(<$core>::new(sample_rate), sample_rate, $factor))
+                Self::with_oversampling(sample_rate, $factor)
+            }
+
+            /// The same module at another oversampling factor (2 or 4), for measurements.
+            #[doc(hidden)]
+            pub fn with_oversampling(sample_rate: f32, factor: usize) -> Self {
+                Self(crate::oversample::Oversampled::new(<$core>::new(sample_rate), sample_rate, factor))
             }
         }
 

@@ -2,10 +2,10 @@ use std::sync::Mutex;
 
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::commands::{load_chain_preset, set_bypass, set_cable_muted};
-use crate::{lk, presets, show_main_window, AppState};
+use crate::{lk, presets, show_main_window, AppState, MAIN};
 
 const TRAY_ID: &str = "main";
 const PRESET_PREFIX: &str = "preset:";
@@ -56,7 +56,14 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         _ => {
             if let Some(name) = id.strip_prefix(PRESET_PREFIX) {
                 if let Err(e) = load_chain_preset(app, name) {
-                    eprintln!("tray preset: {e}");
+                    let msg = format!("Не удалось загрузить пресет «{name}»: {e}");
+                    // An open window shows it now; otherwise the UI shows it when it opens.
+                    if app.get_webview_window(MAIN).is_some() {
+                        crate::settings::log(&msg);
+                        let _ = app.emit("warning", &msg);
+                    } else {
+                        state.settings.report(msg);
+                    }
                 }
             }
         }

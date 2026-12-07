@@ -27,7 +27,7 @@ impl Drop for Key {
 fn open_root() -> Option<Key> {
     let path = wide("SOFTWARE\\ASIO");
     let mut key = HKEY::default();
-    let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(path.as_ptr()), 0, KEY_READ, &mut key) };
+    let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key) };
     (r == ERROR_SUCCESS).then_some(Key(key))
 }
 
@@ -61,7 +61,7 @@ pub fn list_drivers() -> Vec<String> {
         let mut name = [0u16; 256];
         let mut len = name.len() as u32;
         let r = unsafe {
-            RegEnumKeyExW(root.0, i, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None)
+            RegEnumKeyExW(root.0, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None)
         };
         if r != ERROR_SUCCESS {
             break;

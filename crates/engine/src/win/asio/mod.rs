@@ -2,11 +2,12 @@ pub(crate) mod driver;
 mod sys;
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::*};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use voicechain_bridge::Producer;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,7 +21,7 @@ use super::{os_err, ComScope, Event};
 use crate::asio_sample::{self, AsioSample};
 use crate::controls::Controls;
 use crate::convert::{db_to_lin, peak, soft_clip, GainRamp};
-use crate::engine::Shared;
+use crate::engine::{panic_text, Shared};
 use crate::error::EngineError;
 use crate::types::{AsioConfig, AsioInfo, EngineEvent, Processor};
 
@@ -29,6 +30,10 @@ pub(crate) struct AsioCmd {
     event: Event,
     panel: AtomicBool,
     reset: AtomicBool,
+    /// Счётчик колбэков bufferSwitch: по нему поток драйвера замечает, что драйвер замолчал.
+    callbacks: AtomicU32,
+    /// Текст паники в колбэке; не null — обработка остановлена, колбэки выдают тишину.
+    poisoned: AtomicPtr<String>,
     shared: Arc<Shared>,
 }
 
@@ -38,6 +43,8 @@ impl AsioCmd {
             event: Event::new(false).map_err(os_err("CreateEventW(asio)"))?,
             panel: AtomicBool::new(false),
             reset: AtomicBool::new(false),
+            callbacks: AtomicU32::new(0),
+            poisoned: AtomicPtr::new(null_mut()),
             shared,
         })
     }
@@ -50,6 +57,26 @@ impl AsioCmd {
     fn request_reset(&self) {
         self.reset.store(true, Release);
         self.event.set();
+    }
+
+    /// Вызывается из колбэка один раз, после паники: выделение памяти здесь уже не важно.
+    fn poison(&self, msg: &str) {
+        let b = Box::into_raw(Box::new(msg.to_string()));
+        if self.poisoned.compare_exchange(null_mut(), b, AcqRel, Acquire).is_err() {
+            drop(unsafe { Box::from_raw(b) });
+        }
+        self.event.set();
+    }
+
+    fn take_poison(&self) -> Option<String> {
+        let p = self.poisoned.swap(null_mut(), AcqRel);
+        (!p.is_null()).then(|| *unsafe { Box::from_raw(p) })
+    }
+}
+
+impl Drop for AsioCmd {
+    fn drop(&mut self) {
+        drop(self.take_poison());
     }
 }
 
@@ -101,6 +128,9 @@ struct Ctx {
     post_output: bool,
     period_s: f32,
     load: f32,
+    cmd: Arc<AsioCmd>,
+    /// Обработка упала с паникой: дальше только тишина до остановки.
+    poisoned: bool,
 }
 
 static CTX: AtomicPtr<Ctx> = AtomicPtr::new(null_mut());
@@ -140,12 +170,35 @@ impl Ctx {
         self.load += (l - self.load) * 0.05;
         self.shared.meters.set_load(self.load, l);
     }
+
+    fn silence(&self, index: usize) {
+        for port in &self.outputs {
+            unsafe { std::ptr::write_bytes(port.bufs[index], 0, self.frames * port.kind.bytes()) };
+        }
+        if self.post_output {
+            unsafe { ((*(*self.driver).vtbl).output_ready)(self.driver) };
+        }
+    }
 }
 
 unsafe extern "C" fn on_buffer_switch(index: i32, _direct: i32) {
-    if let Some(ctx) = CTX.load(Acquire).as_mut() {
-        ctx.process((index & 1) as usize);
+    let Some(ctx) = (unsafe { CTX.load(Acquire).as_mut() }) else { return };
+    // The driver owns this thread (and may switch threads), so check every time; it is one
+    // register read once set.
+    crate::fpu::denormals_off();
+    let index = (index & 1) as usize;
+    ctx.cmd.callbacks.fetch_add(1, Relaxed);
+    if !ctx.poisoned {
+        // Паника не должна вылететь через extern "C" (это abort всего процесса).
+        match catch_unwind(AssertUnwindSafe(|| ctx.process(index))) {
+            Ok(()) => return,
+            Err(p) => {
+                ctx.poisoned = true;
+                ctx.cmd.poison(panic_text(&*p));
+            }
+        }
     }
+    ctx.silence(index);
 }
 
 unsafe extern "C" fn on_buffer_switch_time(params: *mut c_void, index: i32, direct: i32) -> *mut c_void {
@@ -336,6 +389,8 @@ pub(crate) fn run(setup: AsioSetup) {
         post_output,
         period_s: frames as f32 / rate as f32,
         load: 0.0,
+        cmd: cmd.clone(),
+        poisoned: false,
     }));
     CTX.store(ctx, Release);
     CMD.store(Arc::as_ptr(&cmd) as *mut AsioCmd, Release);
@@ -354,17 +409,30 @@ pub(crate) fn run(setup: AsioSetup) {
     drop(unsafe { Box::from_raw(ctx) });
 }
 
+const PUMP_MS: u32 = 500;
+const STALL: Duration = Duration::from_secs(2);
+
 /// Ждёт остановки, выполняя команды и прокачивая оконные сообщения: драйверу в STA-потоке они бывают нужны.
+/// Заодно следит, что драйвер жив: если колбэков нет ~2 с или обработка упала, сообщает об ошибке и выходит.
 fn pump(driver: &Driver, stop: &Event, cmd: &AsioCmd, events: &Sender<EngineEvent>) {
     let handles = [stop.0, cmd.event.0];
     let mut reset_sent = false;
+    let mut seen = cmd.callbacks.load(Relaxed);
+    let mut alive_at = Instant::now();
     loop {
-        let r = unsafe { MsgWaitForMultipleObjects(Some(&handles), false, u32::MAX, QS_ALLINPUT) };
+        let r = unsafe { MsgWaitForMultipleObjects(Some(&handles), false, PUMP_MS, QS_ALLINPUT) };
         match r.0 {
             0 => return,
             1 => {
+                if let Some(msg) = cmd.take_poison() {
+                    let e = EngineError::Internal(format!("ASIO «{}»: {msg}", driver.name));
+                    let _ = events.send(EngineEvent::Error(e));
+                    return;
+                }
                 if cmd.panel.swap(false, AcqRel) {
                     driver.control_panel();
+                    // Панель модальная: пока она открыта, драйвер вправе молчать.
+                    alive_at = Instant::now();
                 }
                 if cmd.reset.swap(false, AcqRel) && !reset_sent {
                     reset_sent = true;
@@ -378,10 +446,21 @@ fn pump(driver: &Driver, stop: &Event, cmd: &AsioCmd, events: &Sender<EngineEven
                     DispatchMessageW(&msg);
                 }
             },
+            0x102 => {}
             _ => {
                 let _ = events.send(EngineEvent::Error(EngineError::Os { context: "MsgWaitForMultipleObjects", code: -1 }));
                 return;
             }
+        }
+
+        let n = cmd.callbacks.load(Relaxed);
+        if n != seen {
+            seen = n;
+            alive_at = Instant::now();
+        } else if !reset_sent && alive_at.elapsed() >= STALL {
+            // После запроса сброса драйвер может молчать законно: перезапуск уже идёт.
+            let _ = events.send(EngineEvent::Error(EngineError::Stalled(driver.name.clone())));
+            return;
         }
     }
 }

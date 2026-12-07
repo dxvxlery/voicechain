@@ -8,6 +8,10 @@ pub enum EngineError {
     FormatUnsupported(String),
     Disconnected(String),
     Asio(String),
+    /// Устройство или драйвер перестали отдавать/забирать звук.
+    Stalled(String),
+    /// Паника в звуковом потоке: имя потока и текст паники.
+    Internal(String),
     Os { context: &'static str, code: i32 },
 }
 
@@ -34,6 +38,8 @@ impl fmt::Display for EngineError {
                 write!(f, "«{n}» отключилось. Подключи его снова или выбери другое устройство.")
             }
             EngineError::Asio(m) => write!(f, "ASIO: {m}"),
+            EngineError::Stalled(n) => write!(f, "«{n}» не отвечает больше 2 секунд."),
+            EngineError::Internal(m) => write!(f, "Внутренний сбой звукового потока: {m}."),
             EngineError::Os { context, code } => write!(
                 f,
                 "Ошибка звуковой системы Windows ({context}, код 0x{:08X}).",

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use voicechain_dsp::{
-    BreathParams, ChainParams, CompressorParams, DeEssShape, DeEsserParams, DenoiseParams, EqBand, EqParams, ExciterMode,
-    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel,
+    BreathParams, ChainParams, CompressorOptions, CompressorParams, DeEssDetect, DeEssShape, DeEsserParams, DenoiseParams, EqBand, EqParams, ExciterMode,
+    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterOptions, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel,
     MultibandParams, ParallelParams, ResBand, ResonanceParams, Room, SatMode, SaturationParams, Slope, Stage,
     MB_MAX_BANDS, MB_MIN_BANDS, STAGES,
 };
@@ -62,6 +62,18 @@ fn restore<T: ModuleState>(src: &T, id: &str, rejected: &mut Vec<String>) -> T {
     out
 }
 
+/// One field of a stored chain: missing → default; one that does not parse (a wrong type, an
+/// unknown mode) → default too, and it is reported.
+fn lenient<T: Default + serde::de::DeserializeOwned>(obj: &Map<String, Value>, key: &str, rejected: &mut Vec<String>) -> T {
+    match obj.get(key) {
+        None => T::default(),
+        Some(v) => T::deserialize(v).unwrap_or_else(|e| {
+            rejected.push(format!("{key}: сброшен к значениям по умолчанию ({e})"));
+            T::default()
+        }),
+    }
+}
+
 /// The chain registry: every module listed once with its id and DSP stage.
 /// Field name = module id = what the UI, presets and settings.json use.
 macro_rules! registry {
@@ -109,6 +121,18 @@ macro_rules! registry {
                     obj.remove("enabled");
                 }
                 Ok(v)
+            }
+
+            /// Reads a stored chain module by module: a module that does not parse falls back to
+            /// its defaults and is reported, the others are kept. Values are not validated here:
+            /// run [`Self::sanitize`] next.
+            pub fn from_map_lenient(obj: &Map<String, Value>) -> (Self, Vec<String>) {
+                let mut rejected = Vec::new();
+                let out = Self {
+                    $($id: lenient(obj, stringify!($id), &mut rejected),)*
+                    post_tone: lenient(obj, "post_tone", &mut rejected),
+                };
+                (out, rejected)
             }
 
             /// The same chain with every value validated and clamped, plus what did not pass
@@ -201,8 +225,11 @@ impl ChainState {
                 hold_ms: self.gate.hold,
                 release_ms: self.gate.rel,
                 hysteresis_db: base.gate.hysteresis_db,
+                auto_threshold: self.gate.auto,
+                auto_margin_db: self.gate.margin,
             },
             denoise: DenoiseParams { amount: self.nr.amt, sensitivity_db: 3.0 + self.nr.sens / 100.0 * 21.0 },
+            denoise_ai: self.nr.ai,
             high_pass: HighPassParams {
                 freq_hz: self.hpf.freq,
                 slope: match self.hpf.slope {
@@ -219,6 +246,12 @@ impl ChainState {
                 shape: DeEssShape::Bell,
                 attack_ms: self.deess.att,
                 release_ms: self.deess.rel,
+                detect: match self.deess.det {
+                    DeessDet::Level => DeEssDetect::Level,
+                    DeessDet::Ratio => DeEssDetect::Ratio,
+                },
+                ratio_db: self.deess.share,
+                auto_freq: self.deess.auto,
             },
             eq: EqParams {
                 bands: [band(0), band(1), band(2), band(3)],
@@ -236,6 +269,10 @@ impl ChainState {
                     MbDet::Rms => MbDetector::Rms,
                 },
                 solo: solo.mb,
+                link: self.mb.link,
+                upward_db: self.mb.up,
+                upward_threshold_db: self.mb.upthr,
+                upward_gate_db: self.mb.upgate,
             },
             compressor: CompressorParams {
                 threshold_db: self.comp.thr,
@@ -245,6 +282,10 @@ impl ChainState {
                 release_ms: self.comp.rel,
                 makeup_db: self.comp.makeup,
                 mix: self.comp.mix / 100.0,
+            },
+            compressor_options: CompressorOptions {
+                auto_release: self.comp.autorel,
+                sidechain_hpf_hz: if self.comp.schpf < 20.0 { 0.0 } else { self.comp.schpf },
             },
             saturation: SaturationParams {
                 mode: match self.sat.mode {
@@ -261,6 +302,7 @@ impl ChainState {
                 release_ms: self.lim.rel,
                 lookahead: Lookahead::nearest(self.lim.look),
             },
+            limiter_options: LimiterOptions { true_peak: self.lim.tp, hold_ms: self.lim.hold, soft_clip: self.lim.clip },
             breath: BreathParams { amount_db: self.breath.amt * 0.2, sensitivity: self.breath.sens / 100.0 },
             leveler: LevelerParams {
                 target_db: self.lev.target,
@@ -276,6 +318,7 @@ impl ChainState {
                     let s = &self.res.bands[i];
                     ResBand { enabled: s.on, freq_hz: s.f, q: s.q }
                 }),
+                auto: self.res.auto,
             },
             exciter: ExciterParams {
                 freq_hz: self.exc.freq,

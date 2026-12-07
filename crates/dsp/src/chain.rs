@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::breath::{Breath, BreathParams};
-use crate::compressor::{Compressor, CompressorParams};
+use crate::compressor::{Compressor, CompressorOptions, CompressorParams};
 use crate::deesser::{DeEsser, DeEsserParams};
 use crate::denoise::{Denoise, DenoiseParams};
 use crate::eq::{EqParams, Equalizer};
@@ -9,8 +9,8 @@ use crate::exciter::{Exciter, ExciterParams};
 use crate::gate::{Gate, GateParams};
 use crate::highpass::{HighPass, HighPassParams};
 use crate::leveler::{Leveler, LevelerParams};
-use crate::limiter::{Limiter, LimiterParams};
-use crate::meter::{LevelMeter, Meters};
+use crate::limiter::{Limiter, LimiterOptions, LimiterParams};
+use crate::meter::Meters;
 use crate::micfix::{MicFix, MicFixParams};
 use crate::multiband::{Multiband, MultibandParams};
 use crate::parallel::{Parallel, ParallelParams};
@@ -86,13 +86,18 @@ pub struct ChainParams {
     pub output_gain_db: f32,
     pub gate: GateParams,
     pub denoise: DenoiseParams,
+    /// How much deeper the neural hint may cut, 0–100 % (0: the classic denoiser alone).
+    pub denoise_ai: f32,
     pub high_pass: HighPassParams,
     pub de_esser: DeEsserParams,
     pub eq: EqParams,
     pub compressor: CompressorParams,
+    /// Detector options of the main compressor (kept apart so `CompressorParams` literals stay valid).
+    pub compressor_options: CompressorOptions,
     pub multiband: MultibandParams,
     pub saturation: SaturationParams,
     pub limiter: LimiterParams,
+    pub limiter_options: LimiterOptions,
     pub breath: BreathParams,
     pub leveler: LevelerParams,
     pub resonance: ResonanceParams,
@@ -115,13 +120,16 @@ impl Default for ChainParams {
             output_gain_db: 0.0,
             gate: GateParams::default(),
             denoise: DenoiseParams::default(),
+            denoise_ai: 0.0,
             high_pass: HighPassParams::default(),
             de_esser: DeEsserParams::default(),
             eq: EqParams::default(),
             compressor: CompressorParams::default(),
+            compressor_options: CompressorOptions::default(),
             multiband: MultibandParams::default(),
             saturation: SaturationParams::default(),
             limiter: LimiterParams::default(),
+            limiter_options: LimiterOptions::default(),
             breath: BreathParams::default(),
             leveler: LevelerParams::default(),
             resonance: ResonanceParams::default(),
@@ -450,8 +458,6 @@ pub struct Chain {
     order_active: (bool, bool),
     order_gain: f32,
     order_step: f32,
-    in_meter: LevelMeter,
-    out_meter: LevelMeter,
 }
 
 impl Chain {
@@ -480,8 +486,6 @@ impl Chain {
             order_active: (false, false),
             order_gain: 1.0,
             order_step: 1.0,
-            in_meter: LevelMeter::default(),
-            out_meter: LevelMeter::default(),
         };
         c.set_sample_rate(sample_rate);
         c
@@ -511,6 +515,9 @@ impl Chain {
         self.input_gain.set_target(db_to_lin(clamp_or(p.input_gain_db, -24.0, 24.0, 0.0)));
         self.output_gain.set_target(db_to_lin(clamp_or(p.output_gain_db, -24.0, 24.0, 0.0)));
         self.slots_set_params(p);
+        self.compressor.module.set_options(&p.compressor_options);
+        self.limiter.module.set_options(&p.limiter_options);
+        self.denoise.module.set_ai_amount(p.denoise_ai);
     }
 
     pub fn reset(&mut self) {
@@ -519,8 +526,6 @@ impl Chain {
         self.order_active = self.wanted_order();
         self.order_gain = 1.0;
         self.slots_reset();
-        self.in_meter.reset();
-        self.out_meter.reset();
     }
 
     /// Whether the EQ and de-esser currently run after the compressors (follows the
@@ -557,8 +562,6 @@ impl Chain {
             let v = if x.is_finite() { x.clamp(-INPUT_CLAMP, INPUT_CLAMP) } else { 0.0 };
             *x = v * self.input_gain.next();
         }
-        let sr = self.sample_rate;
-        self.in_meter.measure(buf, sr, &self.meters.input_peak, &self.meters.input_rms);
 
         // Denoise must see ungated pauses, otherwise it learns the gated floor as noise.
         self.high_pass.process(buf);
@@ -609,7 +612,6 @@ impl Chain {
         }
         self.limiter.process(buf);
 
-        self.out_meter.measure(buf, sr, &self.meters.output_peak, &self.meters.output_rms);
         for stage in Stage::ALL {
             self.meters.gain_reduction_db[stage as usize].store(self.gain_reduction_db(stage));
         }

@@ -7,3 +7,8 @@
 .env.*
 !.env.example
 /samples/
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+Thumbs.db

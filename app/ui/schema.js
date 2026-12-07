@@ -58,20 +58,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": true,
           "knee": 6.0,
           "makeup": 8.800000190734863,
           "mix": 100.0,
           "ratio": 4.5,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -22.5
         },
         "deess": {
           "att": 0.5,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 6500.0,
           "range": -6.750000476837158,
           "rel": 60.0,
+          "share": -10.0,
           "thr": -23.25,
           "width": 1.0
         },
@@ -113,8 +118,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": true,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -26.0,
           "rel": 150.0,
           "thr": -60.0
@@ -133,9 +140,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -1.0,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 0.0,
-          "rel": 50.0
+          "rel": 50.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -191,8 +201,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "peak",
           "enabled": false,
+          "link": 0.0,
           "mix": 100.0,
           "out": 0.0,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             200.0,
             1000.0,
@@ -209,6 +223,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 45.0,
           "enabled": true,
           "post": false,
@@ -223,6 +238,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": false,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -280,20 +296,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": true,
           "knee": 6.0,
           "makeup": 10.300000190734863,
           "mix": 100.0,
           "ratio": 5.099999904632568,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -25.5
         },
         "deess": {
           "att": 0.5,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 6500.0,
           "range": -6.0,
           "rel": 60.0,
+          "share": -10.0,
           "thr": -22.0,
           "width": 1.0
         },
@@ -335,8 +356,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": true,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -32.0,
           "rel": 150.0,
           "thr": -52.5
@@ -355,9 +378,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -1.0,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 0.0,
-          "rel": 50.0
+          "rel": 50.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -413,8 +439,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "peak",
           "enabled": false,
+          "link": 0.0,
           "mix": 100.0,
           "out": 0.0,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             200.0,
             1000.0,
@@ -431,6 +461,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 60.0,
           "enabled": true,
           "post": false,
@@ -445,6 +476,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": false,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -502,20 +534,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": true,
           "knee": 6.0,
           "makeup": 9.5,
           "mix": 100.0,
           "ratio": 4.800000190734863,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -24.0
         },
         "deess": {
           "att": 0.5,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 6500.0,
           "range": -5.25,
           "rel": 60.0,
+          "share": -10.0,
           "thr": -20.75,
           "width": 1.0
         },
@@ -557,8 +594,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": true,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -22.0,
           "rel": 150.0,
           "thr": -65.0
@@ -577,9 +616,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -1.0,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 0.0,
-          "rel": 50.0
+          "rel": 50.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -635,8 +677,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "peak",
           "enabled": false,
+          "link": 0.0,
           "mix": 100.0,
           "out": 0.0,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             200.0,
             1000.0,
@@ -653,6 +699,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 40.0,
           "enabled": true,
           "post": false,
@@ -667,6 +714,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": false,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -724,20 +772,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": true,
           "knee": 6.0,
           "makeup": 7.300000190734863,
           "mix": 100.0,
           "ratio": 3.9000000953674316,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -19.5
         },
         "deess": {
           "att": 0.5,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 6500.0,
           "range": -7.500000476837158,
           "rel": 60.0,
+          "share": -10.0,
           "thr": -24.5,
           "width": 1.0
         },
@@ -779,8 +832,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": true,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -16.0,
           "rel": 150.0,
           "thr": -72.5
@@ -799,9 +854,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -1.0,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 0.0,
-          "rel": 50.0
+          "rel": 50.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -857,8 +915,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "peak",
           "enabled": false,
+          "link": 0.0,
           "mix": 100.0,
           "out": 0.0,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             200.0,
             1000.0,
@@ -875,6 +937,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 25.0,
           "enabled": true,
           "post": false,
@@ -889,6 +952,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": false,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -946,20 +1010,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": true,
           "knee": 6.0,
           "makeup": 8.0,
           "mix": 100.0,
           "ratio": 4.199999809265137,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -21.0
         },
         "deess": {
           "att": 0.5,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 6500.0,
           "range": -4.5,
           "rel": 60.0,
+          "share": -10.0,
           "thr": -19.5,
           "width": 1.0
         },
@@ -1001,8 +1070,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": true,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -34.0,
           "rel": 150.0,
           "thr": -50.0
@@ -1021,9 +1092,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -1.0,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 0.0,
-          "rel": 50.0
+          "rel": 50.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -1079,8 +1153,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "peak",
           "enabled": false,
+          "link": 0.0,
           "mix": 100.0,
           "out": 0.0,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             200.0,
             1000.0,
@@ -1097,6 +1175,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 70.0,
           "enabled": true,
           "post": false,
@@ -1111,6 +1190,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": false,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -1168,20 +1248,25 @@ window.VC_SCHEMA = {
         },
         "comp": {
           "att": 5.0,
+          "autorel": 50.0,
           "enabled": false,
           "knee": 6.0,
           "makeup": 4.0,
           "mix": 100.0,
           "ratio": 3.0,
           "rel": 120.0,
+          "schpf": 100.0,
           "thr": -22.0
         },
         "deess": {
           "att": 100.0,
+          "auto": false,
+          "det": "level",
           "enabled": true,
           "freq": 5070.0,
           "range": -24.0,
           "rel": 10.0,
+          "share": -10.0,
           "thr": -37.0,
           "width": 1.5
         },
@@ -1223,8 +1308,10 @@ window.VC_SCHEMA = {
         },
         "gate": {
           "att": 0.5,
+          "auto": false,
           "enabled": false,
           "hold": 60.0,
+          "margin": 10.0,
           "range": -24.0,
           "rel": 150.0,
           "thr": -50.0
@@ -1243,9 +1330,12 @@ window.VC_SCHEMA = {
         },
         "lim": {
           "ceil": -0.5,
+          "clip": false,
           "enabled": true,
+          "hold": 10.0,
           "look": 7.0,
-          "rel": 65.0
+          "rel": 65.0,
+          "tp": true
         },
         "mb": {
           "bands": [
@@ -1301,8 +1391,12 @@ window.VC_SCHEMA = {
           "count": 4,
           "det": "rms",
           "enabled": true,
+          "link": 0.0,
           "mix": 100.0,
           "out": 14.699999809265137,
+          "up": 0.0,
+          "upgate": -60.0,
+          "upthr": -40.0,
           "xo": [
             71.0,
             2000.0,
@@ -1319,6 +1413,7 @@ window.VC_SCHEMA = {
           "strength": 100.0
         },
         "nr": {
+          "ai": 0.0,
           "amt": 86.0,
           "enabled": true,
           "post": true,
@@ -1333,6 +1428,7 @@ window.VC_SCHEMA = {
         },
         "post_tone": true,
         "res": {
+          "auto": false,
           "bands": [
             {
               "f": 250.0,
@@ -1390,20 +1486,25 @@ window.VC_SCHEMA = {
     },
     "comp": {
       "att": 5.0,
+      "autorel": 50.0,
       "enabled": true,
       "knee": 6.0,
       "makeup": 4.0,
       "mix": 100.0,
       "ratio": 3.0,
       "rel": 120.0,
+      "schpf": 100.0,
       "thr": -22.0
     },
     "deess": {
       "att": 0.5,
+      "auto": false,
+      "det": "level",
       "enabled": true,
       "freq": 6500.0,
       "range": -6.0,
       "rel": 60.0,
+      "share": -10.0,
       "thr": -24.0,
       "width": 1.0
     },
@@ -1445,8 +1546,10 @@ window.VC_SCHEMA = {
     },
     "gate": {
       "att": 0.5,
+      "auto": false,
       "enabled": true,
       "hold": 60.0,
+      "margin": 10.0,
       "range": -24.0,
       "rel": 150.0,
       "thr": -50.0
@@ -1465,9 +1568,12 @@ window.VC_SCHEMA = {
     },
     "lim": {
       "ceil": -1.0,
+      "clip": false,
       "enabled": true,
+      "hold": 10.0,
       "look": 0.0,
-      "rel": 50.0
+      "rel": 50.0,
+      "tp": true
     },
     "mb": {
       "bands": [
@@ -1523,8 +1629,12 @@ window.VC_SCHEMA = {
       "count": 4,
       "det": "peak",
       "enabled": false,
+      "link": 0.0,
       "mix": 100.0,
       "out": 0.0,
+      "up": 0.0,
+      "upgate": -60.0,
+      "upthr": -40.0,
       "xo": [
         200.0,
         1000.0,
@@ -1541,6 +1651,7 @@ window.VC_SCHEMA = {
       "strength": 100.0
     },
     "nr": {
+      "ai": 0.0,
       "amt": 40.0,
       "enabled": true,
       "post": false,
@@ -1555,6 +1666,7 @@ window.VC_SCHEMA = {
     },
     "post_tone": false,
     "res": {
+      "auto": false,
       "bands": [
         {
           "f": 250.0,
@@ -1623,9 +1735,262 @@ window.VC_SCHEMA = {
       8000.0
     ]
   },
+  "mbMaxBands": 6,
   "mbXoRange": [
     30.0,
     16000.0
+  ],
+  "micModels": [
+    [
+      "none",
+      []
+    ],
+    [
+      "sm7b",
+      [
+        [
+          "hs",
+          8000.0,
+          2.5,
+          0.699999988079071
+        ],
+        [
+          "pk",
+          200.0,
+          -1.0,
+          1.0
+        ]
+      ]
+    ],
+    [
+      "sm58",
+      [
+        [
+          "pk",
+          5500.0,
+          -2.5,
+          1.5
+        ],
+        [
+          "hs",
+          10000.0,
+          2.0,
+          0.699999988079071
+        ],
+        [
+          "ls",
+          150.0,
+          -1.5,
+          0.699999988079071
+        ]
+      ]
+    ],
+    [
+      "at2020",
+      [
+        [
+          "pk",
+          8500.0,
+          -2.5,
+          1.2000000476837158
+        ],
+        [
+          "pk",
+          3500.0,
+          -1.0,
+          1.5
+        ]
+      ]
+    ],
+    [
+      "nt1",
+      [
+        [
+          "pk",
+          12000.0,
+          -3.0,
+          1.0
+        ],
+        [
+          "pk",
+          5000.0,
+          -1.0,
+          1.5
+        ]
+      ]
+    ],
+    [
+      "podmic",
+      [
+        [
+          "hs",
+          9000.0,
+          2.5,
+          0.699999988079071
+        ],
+        [
+          "pk",
+          300.0,
+          -1.5,
+          1.0
+        ]
+      ]
+    ],
+    [
+      "yeti",
+      [
+        [
+          "pk",
+          400.0,
+          -2.0,
+          1.0
+        ],
+        [
+          "pk",
+          6000.0,
+          -2.0,
+          1.5
+        ],
+        [
+          "hs",
+          11000.0,
+          1.0,
+          0.699999988079071
+        ]
+      ]
+    ],
+    [
+      "quadcast",
+      [
+        [
+          "pk",
+          300.0,
+          -2.0,
+          1.0
+        ],
+        [
+          "pk",
+          4000.0,
+          -1.5,
+          1.5
+        ],
+        [
+          "hs",
+          10000.0,
+          1.5,
+          0.699999988079071
+        ]
+      ]
+    ],
+    [
+      "budget",
+      [
+        [
+          "pk",
+          350.0,
+          -2.5,
+          1.0
+        ],
+        [
+          "pk",
+          3000.0,
+          -2.0,
+          2.0
+        ],
+        [
+          "hs",
+          10000.0,
+          2.0,
+          0.699999988079071
+        ]
+      ]
+    ],
+    [
+      "headset",
+      [
+        [
+          "ls",
+          200.0,
+          3.0,
+          0.699999988079071
+        ],
+        [
+          "pk",
+          2500.0,
+          -2.0,
+          1.5
+        ],
+        [
+          "hs",
+          8000.0,
+          -2.0,
+          0.699999988079071
+        ]
+      ]
+    ],
+    [
+      "laptop",
+      [
+        [
+          "ls",
+          250.0,
+          4.0,
+          0.699999988079071
+        ],
+        [
+          "pk",
+          1500.0,
+          -2.5,
+          1.0
+        ],
+        [
+          "pk",
+          4000.0,
+          -1.5,
+          1.5
+        ]
+      ]
+    ]
+  ],
+  "micRooms": [
+    [
+      "neutral",
+      []
+    ],
+    [
+      "small",
+      [
+        [
+          "pk",
+          250.0,
+          -2.5,
+          1.2000000476837158
+        ],
+        [
+          "pk",
+          500.0,
+          -1.5,
+          1.399999976158142
+        ]
+      ]
+    ],
+    [
+      "large",
+      [
+        [
+          "pk",
+          160.0,
+          -2.0,
+          1.0
+        ],
+        [
+          "pk",
+          800.0,
+          -1.5,
+          1.0
+        ]
+      ]
+    ]
   ],
   "modulePresets": {
     "breath": [
@@ -2899,6 +3264,10 @@ window.VC_SCHEMA = {
         0.10000000149011612,
         50.0
       ],
+      "autorel": [
+        0.0,
+        100.0
+      ],
       "knee": [
         0.0,
         18.0
@@ -2918,6 +3287,10 @@ window.VC_SCHEMA = {
       "rel": [
         20.0,
         1000.0
+      ],
+      "schpf": [
+        0.0,
+        300.0
       ],
       "thr": [
         -50.0,
@@ -2940,6 +3313,10 @@ window.VC_SCHEMA = {
       "rel": [
         5.0,
         500.0
+      ],
+      "share": [
+        -30.0,
+        0.0
       ],
       "thr": [
         -50.0,
@@ -2973,6 +3350,10 @@ window.VC_SCHEMA = {
       "hold": [
         0.0,
         300.0
+      ],
+      "margin": [
+        3.0,
+        30.0
       ],
       "range": [
         -60.0,
@@ -3016,12 +3397,20 @@ window.VC_SCHEMA = {
         -12.0,
         0.0
       ],
+      "hold": [
+        0.0,
+        20.0
+      ],
       "rel": [
         5.0,
         500.0
       ]
     },
     "mb": {
+      "link": [
+        0.0,
+        100.0
+      ],
       "mix": [
         0.0,
         100.0
@@ -3029,6 +3418,18 @@ window.VC_SCHEMA = {
       "out": [
         -24.0,
         24.0
+      ],
+      "up": [
+        0.0,
+        18.0
+      ],
+      "upgate": [
+        -90.0,
+        -30.0
+      ],
+      "upthr": [
+        -70.0,
+        -10.0
       ]
     },
     "mic": {
@@ -3042,6 +3443,10 @@ window.VC_SCHEMA = {
       ]
     },
     "nr": {
+      "ai": [
+        0.0,
+        100.0
+      ],
       "amt": [
         0.0,
         100.0
@@ -3097,5 +3502,29 @@ window.VC_SCHEMA = {
         100.0
       ]
     }
+  },
+  "resBands": 6,
+  "spectrum": {
+    "bins": 140,
+    "fMax": 19000.0,
+    "fMin": 25.0
+  },
+  "stageCount": 15,
+  "stages": {
+    "breath": 9,
+    "comp": 5,
+    "deess": 3,
+    "eq": 4,
+    "exc": 12,
+    "gate": 0,
+    "hpf": 2,
+    "lev": 10,
+    "lim": 7,
+    "mb": 8,
+    "mic": 13,
+    "nr": 1,
+    "ny": 14,
+    "res": 11,
+    "sat": 6
   }
 };

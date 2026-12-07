@@ -3,10 +3,12 @@
 //! Кривые примерные (по опубликованным графикам и типичному поведению), поэтому
 //! поправки умеренные и масштабируются ручкой «сила».
 
-use crate::util::{db_to_amp40, high_shelf_amp, low_shelf_amp, peaking_amp, Angle, Biquad, Coefs};
+use crate::util::{db_to_amp40, high_shelf_amp_64, low_shelf_amp_64, peaking_amp_64, Angle, Coefs64, TptBiquad, TptCoefs};
 use crate::Module;
 
 const MAX_FILTERS: usize = 8;
+/// A changed curve glides to its new coefficients over this many samples instead of jumping.
+const GLIDE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum MicModel {
@@ -85,6 +87,11 @@ impl MicModel {
             MicModel::Laptop => &[(LowShelf, 250.0, 4.0, 0.7), (Bell, 1_500.0, -2.5, 1.0), (Bell, 4_000.0, -1.5, 1.5)],
         }
     }
+
+    /// Кривая коррекции для интерфейса: («ls»/«pk»/«hs», Гц, дБ при силе 100%, добротность).
+    pub fn curve_spec(self) -> impl Iterator<Item = (&'static str, f32, f32, f32)> {
+        spec(self.curve())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -98,6 +105,8 @@ pub enum Room {
 }
 
 impl Room {
+    pub const ALL: [Room; 3] = [Room::Neutral, Room::Small, Room::Large];
+
     pub fn id(self) -> &'static str {
         match self {
             Room::Neutral => "neutral",
@@ -107,7 +116,7 @@ impl Room {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        [Room::Neutral, Room::Small, Room::Large].into_iter().find(|r| r.id() == id)
+        Self::ALL.into_iter().find(|r| r.id() == id)
     }
 
     fn curve(self) -> &'static [(Kind, f32, f32, f32)] {
@@ -118,6 +127,11 @@ impl Room {
             Room::Large => &[(Bell, 160.0, -2.0, 1.0), (Bell, 800.0, -1.5, 1.0)],
         }
     }
+
+    /// Кривая коррекции для интерфейса: («ls»/«pk»/«hs», Гц, дБ при силе 100%, добротность).
+    pub fn curve_spec(self) -> impl Iterator<Item = (&'static str, f32, f32, f32)> {
+        spec(self.curve())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +139,20 @@ enum Kind {
     LowShelf,
     Bell,
     HighShelf,
+}
+
+impl Kind {
+    fn id(self) -> &'static str {
+        match self {
+            Kind::LowShelf => "ls",
+            Kind::Bell => "pk",
+            Kind::HighShelf => "hs",
+        }
+    }
+}
+
+fn spec(curve: &'static [(Kind, f32, f32, f32)]) -> impl Iterator<Item = (&'static str, f32, f32, f32)> {
+    curve.iter().map(|&(t, f, g, q)| (t.id(), f, g, q))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,8 +174,9 @@ impl Default for MicFixParams {
 pub struct MicFix {
     params: MicFixParams,
     sample_rate: f32,
-    filters: [Biquad; MAX_FILTERS],
-    coefs: [Coefs; MAX_FILTERS],
+    // f64 state-variable filters: the low shelves sit at 100–200 Hz, where an f32 biquad is noisy.
+    filters: [TptBiquad; MAX_FILTERS],
+    coefs: [Coefs64; MAX_FILTERS],
     used: usize,
 }
 
@@ -156,8 +185,8 @@ impl MicFix {
         let mut m = Self {
             params: MicFixParams::default(),
             sample_rate,
-            filters: [Biquad::default(); MAX_FILTERS],
-            coefs: [Coefs::IDENTITY; MAX_FILTERS],
+            filters: [TptBiquad::default(); MAX_FILTERS],
+            coefs: [Coefs64::IDENTITY; MAX_FILTERS],
             used: 0,
         };
         m.rebuild();
@@ -167,26 +196,42 @@ impl MicFix {
     fn rebuild(&mut self) {
         let p = self.params;
         let k = p.strength.clamp(0.0, 100.0) / 100.0;
-        let mut list: Vec<(Kind, f32, f32, f32)> = Vec::with_capacity(MAX_FILTERS);
-        list.extend(p.model.curve().iter().map(|&(t, f, g, q)| (t, f, g * k, q)));
-        list.extend(p.room.curve().iter().map(|&(t, f, g, q)| (t, f, g * k, q)));
+        let mut list = [(Kind::Bell, 0.0f32, 0.0f32, 0.0f32); MAX_FILTERS];
+        let mut n = 0;
+        let mut push = |item: (Kind, f32, f32, f32)| {
+            if n < MAX_FILTERS {
+                list[n] = item;
+                n += 1;
+            }
+        };
+        for &(t, f, g, q) in p.model.curve().iter().chain(p.room.curve()) {
+            push((t, f, g * k, q));
+        }
         // Эффект близости у направленных микрофонов поднимает низ вплотную — снимаем до 5 дБ.
         let prox = p.proximity.clamp(0.0, 100.0) / 100.0;
         if prox > 0.0 {
-            list.push((Kind::LowShelf, 180.0, -5.0 * prox, 0.6));
+            push((Kind::LowShelf, 180.0, -5.0 * prox, 0.6));
         }
-        self.used = list.len().min(MAX_FILTERS);
+        let was = self.used;
+        self.used = n;
         let sr = self.sample_rate;
-        for ((slot, store), &(kind, f, g, q)) in self.filters.iter_mut().zip(self.coefs.iter_mut()).zip(&list) {
+        for (i, &(kind, f, g, q)) in list[..n].iter().enumerate() {
             let a = Angle::new(sr, f.min(sr * 0.45));
             let amp = db_to_amp40(g);
-            let c: Coefs = match kind {
-                Kind::Bell => peaking_amp(a.cos, a.alpha(q), amp),
-                Kind::LowShelf => low_shelf_amp(a.cos, a.alpha(q), amp),
-                Kind::HighShelf => high_shelf_amp(a.cos, a.alpha(q), amp),
+            let c = match kind {
+                Kind::Bell => peaking_amp_64(a.cos, a.alpha(q), amp),
+                Kind::LowShelf => low_shelf_amp_64(a.cos, a.alpha(q), amp),
+                Kind::HighShelf => high_shelf_amp_64(a.cos, a.alpha(q), amp),
             };
-            slot.set(c);
-            *store = c;
+            let t = TptCoefs::from_biquad(c);
+            if i < was {
+                // A running filter glides to the new curve (strength or proximity being dragged).
+                self.filters[i].glide(t, GLIDE);
+            } else {
+                self.filters[i].set(t);
+                self.filters[i].reset();
+            }
+            self.coefs[i] = c;
         }
     }
 
@@ -198,10 +243,10 @@ impl MicFix {
         self.coefs[..self.used]
             .iter()
             .map(|c| {
-                let nr = c.b0 as f64 + c.b1 as f64 * c1 + c.b2 as f64 * c2;
-                let ni = -(c.b1 as f64) * s1 - c.b2 as f64 * s2;
-                let dr = 1.0 + c.a1 as f64 * c1 + c.a2 as f64 * c2;
-                let di = -(c.a1 as f64) * s1 - c.a2 as f64 * s2;
+                let nr = c.b0 + c.b1 * c1 + c.b2 * c2;
+                let ni = -c.b1 * s1 - c.b2 * s2;
+                let dr = 1.0 + c.a1 * c1 + c.a2 * c2;
+                let di = -c.a1 * s1 - c.a2 * s2;
                 (10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).log10()) as f32
             })
             .sum()
@@ -236,7 +281,7 @@ impl Module for MicFix {
     }
 
     fn reset(&mut self) {
-        self.filters.iter_mut().for_each(Biquad::reset);
+        self.filters.iter_mut().for_each(TptBiquad::reset);
     }
 
     fn process(&mut self, buf: &mut [f32]) {
@@ -250,6 +295,6 @@ impl Module for MicFix {
             }
             *x = y;
         }
-        self.filters[..self.used].iter_mut().for_each(Biquad::flush);
+        self.filters[..self.used].iter_mut().for_each(TptBiquad::flush);
     }
 }

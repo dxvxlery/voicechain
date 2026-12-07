@@ -1,3 +1,4 @@
+use crate::leveler::Voicing;
 use crate::util::{db_to_lin, highpass, highpass1, lowpass, one_pole_coef, power_to_db, Angle, Biquad, Smoother};
 use crate::Module;
 
@@ -18,14 +19,30 @@ const FLOOR_FALL: f32 = 0.25;
 const ABOVE_FLOOR_DB: f32 = 4.0;
 /// A breath right after loud speech is most likely the word's tail: wait this long.
 const TAIL_HOLD_MS: f32 = 70.0;
-/// The candidate has to last this long before anything is turned down.
-const CONFIRM_MS: f32 = 18.0;
+/// The candidate has to last this long before anything is turned down (at sensitivity
+/// 0.5; 140…100 ms over 0…1). Unvoiced consonants inside words ("s", "f", "h") are
+/// mostly shorter, breaths longer.
+const CONFIRM_MS: f32 = 140.0;
+const CONFIRM_SENS_MS: f32 = 40.0;
+/// …and only once voiced speech has been silent this long: a consonant right after or
+/// between vowels is part of the word.
+const AFTER_VOICE_MS: f32 = 150.0;
+/// Voicing (periodicity 0…1) is measured every hop over the last window.
+const VOICING_HOP_MS: f32 = 10.0;
+const VOICING_WINDOW_MS: f32 = 40.0;
+/// Above this the sound is voiced speech; a breath stays below `APERIODIC`.
+const VOICED: f32 = 0.6;
+const APERIODIC: f32 = 0.45;
+/// A voiced frame must stand this far above the noise floor.
+const VOICED_ABOVE_FLOOR_DB: f32 = 10.0;
 const ATTACK_MS: f32 = 35.0;
 const RELEASE_MS: f32 = 6.0;
 const AMOUNT_GLIDE_MS: f32 = 30.0;
 
 /// Breath and noise-like quiet sounds between words get turned down by `amount_db`.
-/// `sensitivity` (0…1) widens what counts as a breath: louder, darker, less noisy.
+/// A breath is aperiodic, noise-like (bright, many zero crossings), between the noise
+/// floor and the speech level, comes after voiced speech has stopped and lasts.
+/// `sensitivity` (0…1) widens what counts as a breath: louder, darker, less noisy, shorter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreathParams {
     pub amount_db: f32,
@@ -56,6 +73,12 @@ pub struct Breath {
     speech_db: f32,
     floor_db: f32,
     since_loud: f32,
+    voicing: Voicing,
+    voicing_hop: usize,
+    voicing_left: usize,
+    voicing_len: usize,
+    periodicity: f32,
+    since_voiced: f32,
     candidate: f32,
     detected: bool,
     amount: Smoother,
@@ -87,6 +110,12 @@ impl Breath {
             speech_db: -60.0,
             floor_db: -90.0,
             since_loud: 0.0,
+            voicing: Voicing::new(sample_rate),
+            voicing_hop: 1,
+            voicing_left: 1,
+            voicing_len: 1,
+            periodicity: 0.0,
+            since_voiced: 0.0,
             candidate: 0.0,
             detected: false,
             amount: Smoother::new(BreathParams::default().amount_db),
@@ -104,6 +133,14 @@ impl Breath {
     /// True while the current sound is taken for a breath.
     pub fn is_breath(&self) -> bool {
         self.detected
+    }
+
+    fn voicing_frame(&mut self) {
+        self.periodicity = self.voicing.periodicity(self.voicing_len);
+        let full_db = power_to_db(self.full);
+        if self.periodicity > VOICED && full_db > self.floor_db + VOICED_ABOVE_FLOOR_DB {
+            self.since_voiced = 0.0;
+        }
     }
 
     fn update(&mut self) {
@@ -135,16 +172,19 @@ impl Breath {
         } else {
             self.since_loud += dt * 1000.0;
         }
+        self.since_voiced = (self.since_voiced + dt * 1000.0).min(1e6);
         let quiet_enough = !loud && full_db > self.floor_db + ABOVE_FLOOR_DB;
         let airy = tilt_db > 6.0 - 12.0 * s;
         let noisy = self.zc_rate > 2600.0 - 1100.0 * s;
-        let is_candidate = quiet_enough && airy && noisy && self.since_loud >= TAIL_HOLD_MS;
+        let aperiodic = self.periodicity < APERIODIC;
+        let is_candidate = quiet_enough && airy && noisy && aperiodic && self.since_loud >= TAIL_HOLD_MS;
         if is_candidate {
             self.candidate += dt * 1000.0;
         } else {
             self.candidate = 0.0;
         }
-        self.detected = self.candidate >= CONFIRM_MS;
+        let confirm = CONFIRM_MS - CONFIRM_SENS_MS * s;
+        self.detected = self.candidate >= confirm && self.since_voiced >= AFTER_VOICE_MS;
 
         let mut amount = 0.0;
         for _ in 0..CTRL {
@@ -176,6 +216,10 @@ impl Module for Breath {
         self.attack = one_pole_coef(ATTACK_MS, ctrl_rate);
         self.release = one_pole_coef(RELEASE_MS, ctrl_rate);
         self.amount.set_time(AMOUNT_GLIDE_MS, sr);
+        self.voicing.set_sample_rate(sr);
+        let rate = self.voicing.rate();
+        self.voicing_hop = ((rate * VOICING_HOP_MS * 0.001) as usize).max(1);
+        self.voicing_len = ((rate * VOICING_WINDOW_MS * 0.001) as usize).max(16);
         self.reset();
     }
 
@@ -204,6 +248,10 @@ impl Module for Breath {
         self.speech_db = -60.0;
         self.floor_db = -90.0;
         self.since_loud = 0.0;
+        self.voicing.reset();
+        self.voicing_left = self.voicing_hop;
+        self.periodicity = 0.0;
+        self.since_voiced = 0.0;
         self.candidate = 0.0;
         self.detected = false;
         self.amount.snap();
@@ -222,6 +270,13 @@ impl Module for Breath {
             self.full += (d * d - self.full) * c;
             self.hf_pow += (h * h - self.hf_pow) * c;
             self.lf_pow += (l * l - self.lf_pow) * c;
+            if self.voicing.push(*x) {
+                self.voicing_left -= 1;
+                if self.voicing_left == 0 {
+                    self.voicing_left = self.voicing_hop;
+                    self.voicing_frame();
+                }
+            }
             let sign = d >= 0.0;
             if sign != self.zc_sign {
                 self.crossings += 1;
@@ -239,6 +294,16 @@ impl Module for Breath {
         self.hf.flush();
         self.lf_hp.flush();
         self.lf_lp.flush();
+        self.voicing.flush();
+        if !(self.full.is_finite() && self.hf_pow.is_finite() && self.lf_pow.is_finite()) {
+            self.det_hp.reset();
+            self.hf.reset();
+            self.lf_hp.reset();
+            self.lf_lp.reset();
+            self.full = 0.0;
+            self.hf_pow = 0.0;
+            self.lf_pow = 0.0;
+        }
         if self.full < 1e-24 {
             self.full = 0.0;
             self.hf_pow = 0.0;

@@ -9,32 +9,32 @@ const P = o => (o.v = o.def, o);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const errText = e => (e && e.message) || String(e || 'Неизвестная ошибка');
 
+// Hardware-facing constants come from schema.js, generated from the Rust crates (crates/chainstate schema.rs).
+const SCH = window.VC_SCHEMA;
 // Stage indices of gainReduction[] — order of the dsp Stage enum, not of processing.
-const STAGE = { gate: 0, nr: 1, hpf: 2, deess: 3, eq: 4, comp: 5, sat: 6, lim: 7, mb: 8, breath: 9, lev: 10, res: 11, exc: 12, mic: 13, ny: 14 };
+const STAGE = SCH.stages;
+const MB_MAX = SCH.mbMaxBands, RES_N = SCH.resBands;
 const SAT_LABEL = { tape: 'Лента', tube: 'Лампа', hard: 'Жёсткая' };
 const EXC_LABEL = { tube: 'Лампа', tape: 'Лента' };
 const MB_DET_LABEL = { peak: 'По пикам', rms: 'По среднему' };
 const NR_POS_LABEL = { false: 'В начале', true: 'После сжатия' };
+const ONOFF = { false: 'Выкл', true: 'Вкл' };
+const DEESS_DET_LABEL = { level: 'По громкости', ratio: 'По доле шипящих' };
 
-// Typical coloration of popular microphones and rooms, as [type, Hz, dB at full strength, Q]. Approximate by design.
-const MIC_MODELS = {
-  none: { name: 'Без коррекции', short: 'без коррекции', f: [] },
-  sm7b: { name: 'Shure SM7B', short: 'SM7B', f: [['hs', 8000, 2.5, 0.7], ['pk', 200, -1, 1]] },
-  sm58: { name: 'Shure SM58', short: 'SM58', f: [['pk', 5500, -2.5, 1.5], ['hs', 10000, 2, 0.7], ['ls', 150, -1.5, 0.7]] },
-  at2020: { name: 'Audio-Technica AT2020', short: 'AT2020', f: [['pk', 8500, -2.5, 1.2], ['pk', 3500, -1, 1.5]] },
-  nt1: { name: 'Rode NT1 / NT1-A', short: 'NT1', f: [['pk', 12000, -3, 1], ['pk', 5000, -1, 1.5]] },
-  podmic: { name: 'Rode PodMic', short: 'PodMic', f: [['hs', 9000, 2.5, 0.7], ['pk', 300, -1.5, 1]] },
-  yeti: { name: 'Blue Yeti', short: 'Yeti', f: [['pk', 400, -2, 1], ['pk', 6000, -2, 1.5], ['hs', 11000, 1, 0.7]] },
-  quadcast: { name: 'HyperX QuadCast', short: 'QuadCast', f: [['pk', 300, -2, 1], ['pk', 4000, -1.5, 1.5], ['hs', 10000, 1.5, 0.7]] },
-  budget: { name: 'Бюджетный USB (Fifine и т.п.)', short: 'USB-микрофон', f: [['pk', 350, -2.5, 1], ['pk', 3000, -2, 2], ['hs', 10000, 2, 0.7]] },
-  headset: { name: 'Гарнитура', short: 'гарнитура', f: [['ls', 200, 3, 0.7], ['pk', 2500, -2, 1.5], ['hs', 8000, -2, 0.7]] },
-  laptop: { name: 'Встроенный в ноутбук', short: 'ноутбук', f: [['ls', 250, 4, 0.7], ['pk', 1500, -2.5, 1], ['pk', 4000, -1.5, 1.5]] },
+// Typical coloration of popular microphones and rooms: the curves ([type, Hz, dB at full strength, Q]) are the DSP's own,
+// from schema.js; only the names live here.
+const MIC_NAMES = {
+  none: ['Без коррекции', 'без коррекции'], sm7b: ['Shure SM7B', 'SM7B'], sm58: ['Shure SM58', 'SM58'],
+  at2020: ['Audio-Technica AT2020', 'AT2020'], nt1: ['Rode NT1 / NT1-A', 'NT1'], podmic: ['Rode PodMic', 'PodMic'],
+  yeti: ['Blue Yeti', 'Yeti'], quadcast: ['HyperX QuadCast', 'QuadCast'], budget: ['Бюджетный USB (Fifine и т.п.)', 'USB-микрофон'],
+  headset: ['Гарнитура', 'гарнитура'], laptop: ['Встроенный в ноутбук', 'ноутбук'],
 };
-const MIC_ROOMS = {
-  neutral: { name: 'Обработанная / нейтральная', short: 'Нейтральная', f: [] },
-  small: { name: 'Маленькая гулкая комната', short: 'Маленькая', f: [['pk', 250, -2.5, 1.2], ['pk', 500, -1.5, 1.4]] },
-  large: { name: 'Большая комната с эхом', short: 'Большая', f: [['pk', 160, -2, 1], ['pk', 800, -1.5, 1]] },
+const ROOM_NAMES = {
+  neutral: ['Обработанная / нейтральная', 'Нейтральная'], small: ['Маленькая гулкая комната', 'Маленькая'], large: ['Большая комната с эхом', 'Большая'],
 };
+const named = (curves, names) => Object.fromEntries(curves.map(([id, f]) => { const [name, short] = names[id] || [id, id]; return [id, { name, short, f }]; }));
+const MIC_MODELS = named(SCH.micModels, MIC_NAMES);
+const MIC_ROOMS = named(SCH.micRooms, ROOM_NAMES);
 const labelsOf = (o, k) => Object.fromEntries(Object.entries(o).map(([id, v]) => [id, v[k]]));
 
 // ---------- module model (processing order) ----------
@@ -50,13 +50,16 @@ const MODS = [
   { id: 'nr', name: 'Шумодав', color: '#06b6d4', key: 'amt', desc: 'Одна ручка, как у NS1: сам находит гул, шипение и вентилятор и убирает их без задержки.', p: {
     amt: P({ label: 'Сила', unit: '%' }),
     sens: P({ label: 'Чувствительность', unit: '%' }),
+    ai: P({ label: 'ИИ-подавление', unit: '%' }),
     post: P({ label: 'Где стоит', choices: [false, true], labels: NR_POS_LABEL }) } },
   { id: 'gate', name: 'Гейт', color: '#22c55e', key: 'thr', desc: 'Глушит фон в паузах: клавиатуру, дыхание, шум комнаты. Стоит после шумодава, поэтому порог можно держать ниже.', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
     range: P({ label: 'Глубина', unit: 'дБ' }),
     att: P({ label: 'Атака', unit: 'мс', log: 1 }),
     hold: P({ label: 'Удержание', unit: 'мс' }),
-    rel: P({ label: 'Релиз', unit: 'мс', log: 1 }) } },
+    rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
+    auto: P({ label: 'Порог сам по шуму', choices: [false, true], labels: ONOFF }),
+    margin: P({ label: 'Запас над шумом', unit: 'дБ' }) } },
   { id: 'breath', name: 'Дыхание', color: '#14b8a6', key: 'amt', desc: 'Делает тише вдохи и шорохи между словами. Сами слова и их тихие концы не трогает.', p: {
     amt: P({ label: 'Насколько тише', unit: '%', fmt: v => v < 0.5 ? '0 дБ' : '−' + (v * 0.2).toFixed(1) + ' дБ' }),
     sens: P({ label: 'Чувствительность', unit: '%' }) } },
@@ -68,14 +71,18 @@ const MODS = [
   { id: 'res', name: 'Антирезонанс', color: '#eab308', desc: 'Находит гулкие и «звенящие» частоты и прижимает их только в те моменты, когда они выпирают.', p: {
     depth: P({ label: 'Глубина', unit: 'дБ', fmt: v => (v < 0.05 ? '0.0' : '−' + v.toFixed(1)) + ' дБ' }),
     sens: P({ label: 'Чувствительность', unit: '%' }),
-    speed: P({ label: 'Скорость', unit: '%' }) } },
+    speed: P({ label: 'Скорость', unit: '%' }),
+    auto: P({ label: 'Частоты сам', choices: [false, true], labels: ONOFF }) } },
   { id: 'deess', name: 'Де-эссер', color: '#a855f7', key: 'range', desc: 'Смягчает резкие «с», «ш», «щ».', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
     freq: P({ label: 'Частота', unit: 'Гц', log: 1 }),
     range: P({ label: 'Глубина', unit: 'дБ' }),
     width: P({ label: 'Ширина', unit: 'окт', fmt: v => v.toFixed(1) + ' окт' }),
     att: P({ label: 'Атака', unit: 'мс', log: 1 }),
-    rel: P({ label: 'Релиз', unit: 'мс', log: 1 }) } },
+    rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
+    share: P({ label: 'Доля шипящих', unit: 'дБ' }),
+    det: P({ label: 'Слушает', choices: ['level', 'ratio'], labels: DEESS_DET_LABEL }),
+    auto: P({ label: 'Частота сама', choices: [false, true], labels: ONOFF }) } },
   { id: 'eq', name: 'Эквалайзер', color: '#e5e5e5', desc: 'Тембр голоса. Тяни точки на графике или крути ручки выбранной полосы.' },
   { id: 'comp', name: 'Компрессор', color: '#f59e0b', key: 'thr', desc: 'Выравнивает громкость: тихие слова громче, громкие тише.', p: {
     thr: P({ label: 'Порог', unit: 'дБ' }),
@@ -84,12 +91,18 @@ const MODS = [
     rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
     knee: P({ label: 'Мягкость', unit: 'дБ' }),
     makeup: P({ label: 'Добавить', unit: 'дБ', signed: 1 }),
-    mix: P({ label: 'Микс', unit: '%' }) } },
+    mix: P({ label: 'Микс', unit: '%' }),
+    autorel: P({ label: 'Авторелиз', unit: '%' }),
+    schpf: P({ label: 'Не слушать низ', unit: 'Гц', fmt: v => v < 20 ? 'выкл' : Math.round(v) + ' Гц' }) } },
   { id: 'mb', name: 'Мультибенд', color: '#ec4899', key: 'count', desc: 'Компрессор по полосам: прижимает гул, «бубнение» или резкие верха только тогда, когда они громче порога.', p: {
     count: P({ label: 'Полос', unit: '' }),
     det: P({ label: 'Слушает', choices: ['peak', 'rms'], labels: MB_DET_LABEL }),
     mix: P({ label: 'Микс', unit: '%' }),
-    out: P({ label: 'Выход', unit: 'дБ', signed: 1, bipolar: 1 }) } },
+    out: P({ label: 'Выход', unit: 'дБ', signed: 1, bipolar: 1 }),
+    link: P({ label: 'Связь полос', unit: '%' }),
+    up: P({ label: 'Подтянуть тихое', unit: 'дБ', signed: 1 }),
+    upthr: P({ label: 'Порог подтяжки', unit: 'дБ' }),
+    upgate: P({ label: 'Шум не тянуть', unit: 'дБ' }) } },
   { id: 'ny', name: 'Параллельная компрессия', color: '#fb7185', key: 'blend', desc: 'Сильно сжатая копия голоса с подъёмом низа и верха подмешивается под чистый голос: плотнее и «дороже», но без расплющивания.', p: {
     drive: P({ label: 'Сила сжатия', unit: '%' }),
     blend: P({ label: 'Подмес', unit: '%' }),
@@ -108,7 +121,10 @@ const MODS = [
   { id: 'lim', name: 'Лимитер', color: '#ef4444', key: 'ceil', desc: 'Не даёт звуку перегрузиться — страховка на выходе.', p: {
     ceil: P({ label: 'Потолок', unit: 'дБ' }),
     rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
-    look: P({ label: 'Просмотр вперёд', choices: [0, 0.5, 1, 3, 5, 7], unit: 'мс' }) } },
+    look: P({ label: 'Просмотр вперёд', choices: [0, 0.5, 1, 3, 5, 7], unit: 'мс' }),
+    hold: P({ label: 'Удержание', unit: 'мс' }),
+    tp: P({ label: 'Межсэмпловые пики', choices: [false, true], labels: ONOFF }),
+    clip: P({ label: 'Мягкий клип', choices: [false, true], labels: ONOFF }) } },
 ];
 const M = Object.fromEntries(MODS.map(m => [m.id, m]));
 const EQC = ['#60a5fa', '#f472b6', '#facc15', '#a78bfa'];
@@ -129,7 +145,7 @@ const mbBand = () => ({ on: true, p: {
   att: P({ label: 'Атака', unit: 'мс', log: 1 }),
   rel: P({ label: 'Релиз', unit: 'мс', log: 1 }),
   makeup: P({ label: 'Добавить', unit: 'дБ', signed: 1, bipolar: 1 }) } });
-M.mb.mbb = Array.from({ length: 6 }, mbBand);
+M.mb.mbb = Array.from({ length: MB_MAX }, mbBand);
 M.mb.sel = 0; M.mb.hov = -1; M.mb.solo = null;
 const mbCount = () => M.mb.p.count.v;
 const MB_NAMES = { 4: ['Низ', 'Середина', 'Присутствие', 'Верх'], 5: ['Гул', 'Низ', 'Середина', 'Присутствие', 'Верх'], 6: ['Гул', 'Низ', 'Низ-сер.', 'Середина', 'Присутствие', 'Воздух'] };
@@ -139,7 +155,7 @@ const mbName = i => (MB_NAMES[mbCount()] || [])[i] || 'Полоса ' + (i + 1);
 const resBand = () => ({ on: false, p: {
   f: P({ label: 'Частота', unit: 'Гц', log: 1 }),
   q: P({ label: 'Ширина Q', log: 1, fmt: v => v.toFixed(1) }) } });
-M.res.rb = Array.from({ length: 6 }, resBand);
+M.res.rb = Array.from({ length: RES_N }, resBand);
 M.res.sel = 0; M.res.hov = -1;
 
 // Ranges, defaults and on/off by default come from schema.js, generated from the backend's own
@@ -223,13 +239,13 @@ const hpfRaw = f => -10 * Math.log10(1 + (M.hpf.p.freq.v / f) ** (2 * M.hpf.p.sl
 function compOut(x, thr, ratio, knee) { const d = x - thr; if (2 * d < -knee) return x; if (knee > 0 && 2 * Math.abs(d) <= knee) return x + (1 / ratio - 1) * (d + knee / 2) ** 2 / (2 * knee); return thr + d / ratio; }
 
 // ---------- live data from the engine ----------
-const HN = 240, NB = 140, FB = Array.from({ length: NB }, (_, i) => 25 * (19000 / 25) ** (i / (NB - 1)));
+const HN = 240, NB = SCH.spectrum.bins, FB = Array.from({ length: NB }, (_, i) => SCH.spectrum.fMin * (SCH.spectrum.fMax / SCH.spectrum.fMin) ** (i / (NB - 1)));
 const BEF = new Float32Array(NB).fill(-100), AFT = new Float32Array(NB).fill(-100), NZF = new Float32Array(NB).fill(-100);
 const tBEF = new Float32Array(NB).fill(-100), tAFT = new Float32Array(NB).fill(-100);
-const S = { g: {}, gs: {}, hist: [], pk: { in: 0, hp: 0, cb: 0 }, clipT: 0, inL: -120, hpL: -120, cbL: -120, outL: -120, m: null, lastMeters: 0, nzInit: false };
+const S = { g: {}, gs: {}, hist: [], pk: { in: 0, hp: 0, cb: 0, fsIn: 0, fsHp: 0 }, clipT: 0, inL: -120, hpL: -120, cbL: -120, outL: -120, m: null, lastMeters: 0, nzInit: false };
 MODS.forEach(m => { S.g[m.id] = 0; S.gs[m.id] = 0; });
-S.mbg = new Array(6).fill(0); S.mbs = new Array(6).fill(0);
-S.rsg = new Array(6).fill(0); S.rss = new Array(6).fill(0);
+S.mbg = new Array(MB_MAX).fill(0); S.mbs = new Array(MB_MAX).fill(0);
+S.rsg = new Array(RES_N).fill(0); S.rss = new Array(RES_N).fill(0);
 const C = { bypass: false, cableMuted: false };
 let holding = false;
 const live = () => !C.bypass;
@@ -243,7 +259,8 @@ function onMeters(m) {
   // The leveler both raises and lowers: its "reduction" is negative while it raises the voice.
   S.g.lev = -(+gr[STAGE.lev] || 0);
   const mg = m.mbGainReduction || [], rg = m.resGainReduction || [];
-  for (let i = 0; i < 6; i++) { S.mbg[i] = -Math.abs(+mg[i] || 0); S.rsg[i] = -Math.abs(+rg[i] || 0); }
+  for (let i = 0; i < MB_MAX; i++) S.mbg[i] = -Math.abs(+mg[i] || 0);
+  for (let i = 0; i < RES_N; i++) S.rsg[i] = -Math.abs(+rg[i] || 0);
   S.inL = m.inputPeakDb; S.hpL = m.monitorPeakDb; S.cbL = m.cablePeakDb;
   if (m.inputClip) S.clipT = 1;
   // Chain output level: undo the output's own volume to compare with the limiter ceiling.
@@ -265,17 +282,19 @@ function onMeters(m) {
 function smooth(dt) {
   for (let i = 0; i < NB; i++) { BEF[i] += (tBEF[i] - BEF[i]) * 0.45; AFT[i] += (tAFT[i] - AFT[i]) * 0.45; }
   MODS.forEach(m => { S.gs[m.id] += (S.g[m.id] - S.gs[m.id]) * clamp(dt * 12, 0, 1); });
-  for (let i = 0; i < 6; i++) { S.mbs[i] += (S.mbg[i] - S.mbs[i]) * clamp(dt * 12, 0, 1); S.rss[i] += (S.rsg[i] - S.rss[i]) * clamp(dt * 12, 0, 1); }
+  for (let i = 0; i < MB_MAX; i++) S.mbs[i] += (S.mbg[i] - S.mbs[i]) * clamp(dt * 12, 0, 1);
+  for (let i = 0; i < RES_N; i++) S.rss[i] += (S.rsg[i] - S.rss[i]) * clamp(dt * 12, 0, 1);
   S.clipT = Math.max(0, S.clipT - dt);
 }
 
 // ---------- sending changes: coalesced, ~30 Hz, the latest value always goes out ----------
 const pend = new Map();
 const queue = (key, job) => pend.set(key, job);
+// Resolves once everything queued so far has reached the backend (saving and export wait for it).
 function flush() {
-  if (!pend.size) return;
+  if (!pend.size) return Promise.resolve();
   const jobs = [...pend.values()]; pend.clear();
-  jobs.forEach(job => Promise.resolve().then(job).catch(e => toast(errText(e))));
+  return Promise.all(jobs.map(job => Promise.resolve().then(job).catch(e => toast(errText(e)))));
 }
 setInterval(flush, 33);
 const sendOn = id => queue(id + '.on', () => VC.setModule(id, M[id].on));
@@ -445,10 +464,12 @@ function buildMenu() {
   const item = p => `<button class="m-i" data-n="${esc(p.name)}"><b>${esc(p.name)}</b><span>${esc(p.description || '')}</span></button>`;
   m.innerHTML = '<div class="m-h">Пресеты</div>' + builtin.map(item).join('') +
     (own.length ? '<div class="m-sep"></div><div class="m-h">Мои</div>' + own.map(item).join('') : '') +
-    '<div class="m-sep"></div><button class="m-i" data-save="1"><b>Сохранить текущие настройки…</b><span>Появятся в этом списке</span></button>';
+    '<div class="m-sep"></div><button class="m-i" data-save="1"><b>Сохранить текущие настройки…</b><span>Появятся в этом списке</span></button>' +
+    '<button class="m-i" data-files="1"><b>Импорт и экспорт…</b><span>Пресеты в файл и из файла</span></button>';
   m.onclick = e => {
     const b = e.target.closest('.m-i'); if (!b) return;
     e.stopPropagation();
+    if (b.dataset.files) { m.hidden = true; openSettings('pre'); return; }
     if (b.dataset.save) {
       const wrap = document.createElement('div'); wrap.className = 'm-save';
       const def = dirty || !presetName || chainPresets.some(p => p.builtin && p.name === presetName) ? freeName(chainPresets, 'Мой голос') : presetName;
@@ -473,8 +494,7 @@ function loadChainPreset(name) {
   VC.loadPreset('chain', name).then(ch => { chainLoaded(ch, name); toast('Пресет «' + name + '»'); }).catch(e => toast(errText(e)));
 }
 function saveChainPreset(name) {
-  flush();
-  VC.savePreset('chain', name).then(list => {
+  flush().then(() => VC.savePreset('chain', name)).then(list => {
     chainPresets = list || chainPresets; buildMenu(); buildChips();
     setPresetName(name); setDirty(false); updChips(); toast('Сохранено как «' + name + '»');
   }).catch(e => toast(errText(e)));
@@ -557,7 +577,7 @@ const chainRows = () => {
 function setPostTone(want) {
   if (want === postTone) return;
   postTone = want; rebuildChain(); if (!$('#view-detail').hidden) renderEditor();
-  VC.setPostTone(want).then(ch => { quietState(); if (ch) baseChain = clone(ch); setPresetName(''); setDirty(true); })
+  VC.setPostTone(want).then(ch => { quietState(); if (ch) baseChain = clone(ch); setPresetName(''); setDirty(true); histMark(); })
     .catch(e => { toast(errText(e)); postTone = !want; rebuildChain(); if (!$('#view-detail').hidden) renderEditor(); });
 }
 
@@ -614,7 +634,7 @@ function removeModule(id) {
     const next = chainRows().flatMap(r => r.ids).find(x => x !== id && inRack(M[x]));
     if (next) { clearSolo(); selMod = next; }
   }
-  if (m.on) { m.on = false; setSolo(id, null); sendOn(id); edited(id); } else updTiles();
+  if (m.on) { m.on = false; setSolo(id, null); sendOn(id); edited(id); } else { updTiles(); histMark(); }
   if (!$('#view-detail').hidden) renderEditor();
   toast(m.name + ' убран из цепочки. Вернуть — «Добавить модуль»');
 }
@@ -669,6 +689,7 @@ function updTiles() {
     t.querySelector('.rk-pw').title = (m.on ? 'В обход: ' : 'Вернуть в работу: ') + m.name;
   });
   $('#rkCount').textContent = n + ' из ' + MODS.length + (off ? ' · ' + off + ' в обходе' : '');
+  updAllBtn();
 }
 function updTileAct() {
   $$('.rk').forEach(t => {
@@ -775,7 +796,7 @@ function buildParams() {
     ds.el.title = 'По пикам — жмёт на каждый всплеск. По среднему (RMS) — следит за общей громкостью полосы, как эфирные мультибенды; короткие пики оставляет лимитеру.';
     box.appendChild(ds.el); EK.push(ds);
     const gg = document.createElement('div'); gg.className = 'kgrid';
-    ['mix', 'out'].forEach(k => { const kn = knob(m.p[k], { size: 56, color: m.color, onInput: () => { sendParam('mb', k); edited('mb'); } }); gg.appendChild(kn.el); EK.push(kn); });
+    ['mix', 'out', 'link', 'up', 'upthr', 'upgate'].forEach(k => { const kn = knob(m.p[k], { size: 56, color: m.color, onInput: () => { sendParam('mb', k); edited('mb'); } }); gg.appendChild(kn.el); EK.push(kn); });
     box.appendChild(gg);
     const sel = Math.min(m.sel, n - 1), b = m.mbb[sel], [lo, hi] = mbEdges(sel);
     box.appendChild(bandTabs(n, sel, i => String(i + 1), i => MBC[i], i => m.mbb[i].on, i => { m.sel = i; renderParams(); }));
@@ -813,10 +834,13 @@ function buildParams() {
     return true;
   }
   if (m.id === 'res') {
+    const as = segCtl(m.p.auto, () => { sendParam('res', 'auto'); edited('res'); });
+    as.el.title = 'Сам ищет, где звенит, и ведёт полосы туда. Номера полос ниже тогда только стартовые точки';
+    box.appendChild(as.el); EK.push(as);
     ['depth', 'sens', 'speed'].forEach(k => { const kn = knob(m.p[k], { size: 56, color: m.color, onInput: () => { sendParam('res', k); edited('res'); } }); g.appendChild(kn.el); EK.push(kn); });
     box.appendChild(g);
     const sel = m.sel, b = m.rb[sel];
-    box.appendChild(bandTabs(6, sel, i => String(i + 1), i => MBC[i], i => m.rb[i].on, i => { m.sel = i; renderParams(); }));
+    box.appendChild(bandTabs(RES_N, sel, i => String(i + 1), i => MBC[i], i => m.rb[i].on, i => { m.sel = i; renderParams(); }));
     const row = document.createElement('div'); row.className = 'bbtn'; row.style.setProperty('--c', MBC[sel]);
     row.innerHTML = '<button class="bb-on" title="Двойной клик по точке на графике делает то же самое"><i></i><span></span></button>';
     const bo = row.firstChild; bo.onclick = () => toggleResBand(sel);
@@ -840,6 +864,11 @@ function buildParams() {
     if (p.choices) { const s = segCtl(p, ch); box.appendChild(s.el); EK.push(s); }
     else { const kn = knob(p, { size: 64, color: m.color, onInput: ch }); g.appendChild(kn.el); EK.push(kn); }
   });
+  if (m.id === 'nr') {
+    const tip = document.createElement('p'); tip.className = 'note dim';
+    tip.textContent = '«ИИ-подавление» — нейросеть подсказывает, где шум, и глубже давит вентилятор и гул. Начало слов не трогает и задержку не добавляет. Работает только при 48 кГц, иначе шумодав остаётся обычным.';
+    box.appendChild(tip);
+  }
   if (m.id === 'ny') {
     const tip = document.createElement('p'); tip.className = 'note dim';
     tip.textContent = '«Сила сжатия» — как сильно давят копию, «Подмес» — сколько её слышно под голосом, «Улыбка» — подъём низа (120 Гц) и верха (6 кГц) у копии до +6 дБ, «Скорость» — как быстро копия реагирует на слова.';
@@ -855,8 +884,7 @@ function loadModulePreset(m, name) {
   }).catch(e => toast(errText(e)));
 }
 function saveModulePreset(m, name) {
-  flush();
-  VC.savePreset(m.id, name).then(list => {
+  flush().then(() => VC.savePreset(m.id, name)).then(list => {
     MPL[m.id] = list || MPL[m.id]; mpActive[m.id] = name;
     if (selMod === m.id) { renderParams(); updEditor(); }
     toast(m.name + ': сохранено как «' + name + '»');
@@ -870,7 +898,7 @@ function updEditor() {
   EK.forEach(k => k.update());
   $$('.mpc[data-n]').forEach(b => b.classList.toggle('on', m.on && (mpActive[m.id] === b.dataset.n || (!mpActive[m.id] && mpMatch(m, b.dataset.n)))));
 }
-function refreshAll(skip) { updMacros(skip); updTiles(); updEditor(); updChips(); updLatency(); }
+function refreshAll(skip) { updMacros(skip); updTiles(); updEditor(); updChips(); updLatency(); histMark(); }
 
 // ---------- canvas helpers ----------
 const FMIN = 20, FMAX = 20000;
@@ -1609,6 +1637,7 @@ function renderDevices() {
   $('#inName').textContent = chosen('#inDev'); $('#inName').title = $('#inName').textContent;
   $('#hpName').textContent = chosen('#hpDev'); $('#hpName').title = $('#hpName').textContent;
   updOutputs();
+  fsRender();
 }
 function updOutputs() {
   const missing = $('#cbCard').classList.contains('missing');
@@ -1957,16 +1986,17 @@ function wzApply() {
 }
 function wzCompare() {
   const ch = WZ.report && WZ.report.chain; if (!ch) return;
+  const was = ab;
   slots.A = { chain: fullChain(), name: presetName, dirty };
   slots.B = { chain: clone(ch), name: 'Под мой голос', dirty: true };
   ab = 'B';
-  loadSlot(slots.B).then(() => { wzClose(); toast('A — как было, B — подобранное. Переключай A/B вверху и слушай'); });
+  loadSlot(slots.B).then(() => { wzClose(); toast('A — как было, B — подобранное. Переключай A/B вверху и слушай'); }, () => { ab = was; });
 }
 $('#assistBtn').onclick = wzOpen;
 window.addEventListener('resize', () => { if (!$('#wz').hidden && WZ.step === 5) wzChart(); });
 
 // ---------- view switch, A/B, menu ----------
-let tT; function toast(t) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(tT); tT = setTimeout(() => e.hidden = true, 3200); }
+let tT; function toast(t, ms = 3200) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(tT); tT = setTimeout(() => e.hidden = true, ms); }
 function setView(v) {
   clearSolo();
   $$('#viewSeg button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
@@ -1988,24 +2018,220 @@ function loadSlot(s) {
     setPresetName(s.name); setDirty(s.dirty);
     $$('#abSeg button').forEach(x => x.classList.toggle('on', x.dataset.s === ab)); refreshAll(); if (!$('#view-detail').hidden) renderParams();
   };
+  // The engine keeps the chain it had: show why and let the caller stay on its slot.
   return VC.setChain(clone(s.chain)).then(ch => { quietState(); applyChain(ch || s.chain); done(); })
-    .catch(e => {
-      // An engine without set_chain still gets the slot, module by module.
-      console.warn('set_chain:', errText(e));
-      applyChain(s.chain); MODS.forEach(sendModule); done();
-    });
+    .catch(e => { toast(errText(e)); throw e; });
 }
 $('#abSeg').onclick = e => {
   const b = e.target.closest('button'); if (!b || b.dataset.s === ab) return;
   const to = b.dataset.s, fresh = !slots[to];
   slots[ab] = { chain: fullChain(), name: presetName, dirty };
   if (fresh) slots[to] = { ...slots[ab], chain: clone(slots[ab].chain) };
-  ab = to;
-  loadSlot(slots[to]).then(() => toast(fresh ? 'Вариант ' + to + ' — копия, меняй и сравнивай' : 'Вариант ' + to));
+  const from = ab; ab = to;
+  loadSlot(slots[to]).then(() => toast(fresh ? 'Вариант ' + to + ' — копия, меняй и сравнивай' : 'Вариант ' + to), () => {
+    ab = from; if (fresh) delete slots[to];
+  });
 };
 $('#presetBtn').onclick = e => { e.stopPropagation(); const m = $('#presetMenu'); if (m.hidden) buildMenu(); m.hidden = !m.hidden; };
 document.addEventListener('click', e => { if (!e.target.closest('.preset')) $('#presetMenu').hidden = true; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#presetMenu').hidden = true; $('#st').hidden = true; closePicker(); clearSolo(); if (!$('#wz').hidden && WZ.rec !== 'busy') wzClose(); } });
+
+// ---------- one button for the whole rack: everything off, then back on exactly what was on ----------
+const ALLOFF_KEY = 'vc.rack.alloff';
+let allOffSaved = (() => { try { return JSON.parse(localStorage.getItem(ALLOFF_KEY)) || []; } catch { return []; } })();
+const saveAllOff = () => { try { localStorage.setItem(ALLOFF_KEY, JSON.stringify(allOffSaved)); } catch { /* private mode */ } };
+function updAllBtn() {
+  const anyOn = MODS.some(m => m.on), back = !anyOn && allOffSaved.some(id => M[id]), b = $('#rkAll');
+  const html = ICON_POWER + (back ? 'Вернуть ' + allOffSaved.length : 'Выкл. все');
+  if (b.innerHTML !== html) b.innerHTML = html;
+  b.classList.toggle('back', back); b.disabled = !anyOn && !back;
+  b.title = back ? 'Включить снова: ' + allOffSaved.map(id => M[id] ? M[id].name : id).join(', ')
+    : anyOn ? 'Выключить все модули. Повторное нажатие включит обратно те, что работали' : 'Все модули выключены';
+}
+$('#rkAll').onclick = () => {
+  const on = MODS.filter(m => m.on);
+  if (on.length) {
+    allOffSaved = on.map(m => m.id); saveAllOff(); clearSolo();
+    on.forEach(m => { m.on = false; sendOn(m.id); });
+    edited(); toast('Все модули выключены. «Вернуть» включит ' + on.length);
+  } else {
+    const ids = allOffSaved.filter(id => M[id]); if (!ids.length) return;
+    allOffSaved = []; saveAllOff();
+    ids.forEach(id => { M[id].on = true; sendOn(id); });
+    edited(); toast('Снова работают: ' + ids.map(id => M[id].name).join(', '));
+  }
+};
+
+// ---------- undo / redo: whole-chain snapshots; a burst of edits (one knob drag) is one step ----------
+const HS = { undo: [], redo: [], cur: null, t: 0, busy: false, max: 60 };
+const histSnap = () => ({ chain: fullChain(), name: presetName, dirty, rack: [...rackRemoved].sort() });
+const histKey = s => JSON.stringify([s.chain, s.rack]);
+function histMark() {
+  if (!HS.cur || HS.busy) return;
+  clearTimeout(HS.t); HS.t = setTimeout(histCommit, 400);
+}
+function histCommit() {
+  clearTimeout(HS.t); HS.t = 0;
+  if (!HS.cur || HS.busy) return;
+  const s = histSnap();
+  // Only the sound and the rack make a step; a new preset name alone does not.
+  if (histKey(s) !== histKey(HS.cur)) { HS.undo.push(HS.cur); if (HS.undo.length > HS.max) HS.undo.shift(); HS.redo = []; }
+  HS.cur = s; updHist();
+}
+function histReset() { clearTimeout(HS.t); HS.t = 0; HS.undo = []; HS.redo = []; HS.cur = histSnap(); updHist(); }
+function updHist() { $('#undoBtn').disabled = !HS.undo.length; $('#redoBtn').disabled = !HS.redo.length; }
+function setRack(ids) { rackRemoved.clear(); ids.forEach(id => rackRemoved.add(id)); saveRack(); }
+function histGo(back) {
+  if (HS.busy || !HS.cur) return;
+  if (HS.t) histCommit();
+  const from = back ? HS.undo : HS.redo, to = back ? HS.redo : HS.undo;
+  if (!from.length) { toast(back ? 'Отменять нечего' : 'Повторять нечего'); return; }
+  const s = from.pop(), was = HS.cur;
+  to.push(was); HS.busy = true; updHist();
+  pend.clear(); clearSolo(); quietState(); setRack(s.rack);
+  VC.setChain(clone(s.chain)).then(ch => {
+    quietState(); applyChain(ch || s.chain); MODS.forEach(m => mpActive[m.id] = null);
+    setPresetName(s.name); setDirty(s.dirty); rebuildChain(); refreshAll();
+    if (!$('#view-detail').hidden) renderEditor();
+    HS.cur = histSnap(); HS.busy = false; updHist();
+    toast(back ? 'Отменено' : 'Повторено');
+  }).catch(e => {
+    to.pop(); from.push(s); setRack(was.rack); rebuildChain(); HS.busy = false; updHist(); toast(errText(e));
+  });
+}
+$('#undoBtn').onclick = () => histGo(true);
+$('#redoBtn').onclick = () => histGo(false);
+// By key position, so Ctrl+Z works in the Russian layout too. Text fields keep their own undo.
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.code !== 'KeyZ' && e.code !== 'KeyY')) return;
+  const t = e.target;
+  if (t && t.matches && t.matches('textarea, [contenteditable="true"], input:not([type=range]):not([type=checkbox]):not([type=file])')) return;
+  if (!$('#wz').hidden || !$('#fs').hidden) return;
+  e.preventDefault();
+  histGo(e.code === 'KeyZ' && !e.shiftKey);
+});
+
+// ---------- start-up and hotkeys (Settings → Запуск и клавиши) ----------
+const APP = { autostart: false, startMinimized: true, hotkeys: { muteCable: 'Ctrl+Alt+M', bypass: 'Ctrl+Alt+B' } };
+function updAppOpts() {
+  $('#optAuto').classList.toggle('on', APP.autostart);
+  $('#optMin').classList.toggle('on', APP.startMinimized); $('#optMin').disabled = !APP.autostart;
+  $('#hkMute').textContent = APP.hotkeys.muteCable || '—'; $('#hkByp').textContent = APP.hotkeys.bypass || '—';
+  const fa = $('#fsAuto'); if (fa) fa.classList.toggle('on', APP.autostart);
+}
+function saveAppOpts(next) {
+  const prev = { ...APP }; Object.assign(APP, next); updAppOpts();
+  return VC.setAppSettings(APP.autostart, APP.startMinimized, APP.hotkeys)
+    .catch(e => { Object.assign(APP, prev); updAppOpts(); toast(errText(e)); throw e; });
+}
+const toggleAutostart = () => saveAppOpts({ autostart: !APP.autostart })
+  .then(() => toast(APP.autostart ? 'VoiceChain будет запускаться вместе с Windows' + (APP.startMinimized ? ' и сразу уходить в трей' : '') : 'Автозапуск выключен'), () => {});
+$('#optAuto').onclick = toggleAutostart;
+$('#optMin').onclick = () => saveAppOpts({ startMinimized: !APP.startMinimized }).catch(() => {});
+$('#setupAgain').onclick = () => { $('#st').hidden = true; fsOpen(); };
+
+// ---------- preset files (Settings → Импорт и экспорт) ----------
+function exportPresets(current) {
+  flush().then(() => VC.exportPresets(current)).then(path => toast('Сохранено в «Загрузки»: ' + String(path).split(/[\\/]/).pop())).catch(e => toast(errText(e)));
+}
+$('#expCur').onclick = () => exportPresets(presetName || 'Мои настройки');
+$('#expAll').onclick = () => exportPresets(null);
+$('#impBtn').onclick = () => { $('#impFile').value = ''; $('#impFile').click(); };
+$('#impFile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  if (f.size > 2e6) { showImport(null, 'Файл слишком большой — это не пресеты'); return; }
+  try {
+    const rep = await VC.importPresets(await f.text());
+    await reloadPresetLists(rep.scopes || []);
+    showImport(rep);
+  } catch (er) { showImport(null, errText(er)); }
+};
+async function reloadPresetLists(scopes) {
+  await Promise.all(scopes.map(sc => VC.listPresets(sc).then(l => {
+    if (sc === 'chain') { chainPresets = l || []; buildMenu(); buildChips(); } else MPL[sc] = l || [];
+  }).catch(() => {})));
+  if (!$('#view-detail').hidden && scopes.includes(selMod)) renderParams();
+}
+function showImport(rep, err) {
+  const box = $('#impRep'); box.hidden = false;
+  if (err) { box.innerHTML = '<b>Не получилось.</b> ' + esc(err); toast(err); return; }
+  const n = rep.added.length, bad = rep.rejected || [];
+  let h = n ? `<b>Добавлено: ${n}</b> — ${rep.added.map(esc).join(', ')}` : '<b>Новых пресетов нет</b>';
+  if (rep.same) h += `<br>Уже были: ${rep.same}`;
+  if (bad.length) h += `<br>Пропущено: ${bad.length}<ul>${bad.map(r => '<li>' + esc(r) + '</li>').join('')}</ul>`;
+  box.innerHTML = h;
+  toast(n ? 'Импортировано пресетов: ' + n + (rep.scopes.includes('chain') ? '. Цепочки — в меню «Пресет»' : '') : rep.same ? 'Эти пресеты уже есть' : 'Ничего не импортировано');
+}
+
+// ---------- first-run setup: microphone, headphones, the cable, a starting sound ----------
+const FS_STEPS = ['Микрофон', 'Наушники', 'Discord и OBS', 'Звучание'];
+const FS = { step: 0 };
+function fsOpen() { FS.step = 0; $('#fs').hidden = false; fsRender(); loadDevices(); }
+function fsClose(done) {
+  $('#fs').hidden = true;
+  VC.finishSetup().catch(() => {});
+  if (!done) toast('Пройти настройку заново: Настройки → Запуск и клавиши');
+}
+const FS_APPS = [['Discord', 'Настройки → Голос и видео → Устройство ввода'], ['OBS', 'Источники → Захват входного аудио'], ['Zoom', 'Настройки → Звук → Микрофон'], ['Telegram', 'Настройки → Звук и камера → Микрофон']];
+function fsRender() {
+  if ($('#fs').hidden) return;
+  const s = FS.step;
+  $('#fsSteps').innerHTML = FS_STEPS.map((n, i) => `<i class="${i < s ? 'done' : i === s ? 'on' : ''}" title="${esc(n)}"></i>`).join('');
+  $('#fsStep').textContent = 'Шаг ' + (s + 1) + ' из ' + FS_STEPS.length + ' · ' + FS_STEPS[s];
+  let h;
+  if (s === 0) {
+    h = `<div class="wz-q">Какой микрофон?</div><p class="wz-sub">Скажи что-нибудь — полоска должна двигаться. Если едва шевелится, прибавь усиление; если доходит до красного — убавь.</p>
+      <div class="fs-sel"><select class="dd" id="fsIn">${$('#inDev').innerHTML}</select><div class="meter" id="fsMeter"><i></i><b></b></div>
+      <div class="row"><label>Усиление</label><input type="range" id="fsGain" min="-12" max="24" step="0.5" value="${ST.inputGainDb}"><span class="rv" id="fsGainV"></span></div></div>`;
+  } else if (s === 1) {
+    h = `<div class="wz-q">Где слушать себя?</div><p class="wz-sub">Лучше в наушниках: из колонок микрофон услышит сам себя, и в Discord пойдёт эхо.</p>
+      <div class="fs-sel"><select class="dd" id="fsHp">${$('#hpDev').innerHTML}</select><div class="meter" id="fsHpMeter"><i></i><b></b></div></div>
+      <div class="fs-line"><button class="sw${ST.monitorEnabled ? ' on' : ''}" id="fsMon"></button>Слышать себя в наушниках</div>`;
+  } else if (s === 2) {
+    const cb = DEV.cable || (DEV.outputs || []).find(d => d.id === ST.cableId);
+    h = '<div class="wz-q">Discord, OBS и другие программы</div>' + (cb
+      ? `<p class="wz-sub">Обработанный голос уходит в виртуальный кабель. В нужной программе выбери его как микрофон — <code>CABLE Output</code>.</p>
+        <div class="fs-ok"><i></i><div><b>Кабель найден:</b> ${esc(cb.name)}</div></div>
+        <div class="fs-apps">${FS_APPS.map(([n, p]) => `<div><b>${esc(n)}</b>${esc(p)} → <code>CABLE Output</code></div>`).join('')}</div>`
+      : `<p class="wz-sub">Чтобы Discord и OBS слышали обработанный голос, нужен бесплатный виртуальный кабель. Без него голос будет только в наушниках.</p>
+        <ol class="steps"><li>Скачай <b>VB-Audio Virtual Cable</b> с сайта vb-audio.com</li><li>Распакуй и запусти <b>VBCABLE_Setup_x64</b> от администратора</li><li>Перезагрузи компьютер и нажми «Проверить снова»</li></ol>
+        <div class="acts"><button class="btn sm" data-a="recheck">Проверить снова</button></div>
+        <p class="note dim">Можно пропустить и поставить позже: Настройки → Устройства.</p>`);
+  } else {
+    const list = chainPresets.filter(p => p.builtin);
+    h = `<div class="wz-q">С чего начать?</div><p class="wz-sub">Готовая настройка включается сразу — слушай в наушниках. Потом её можно подправить или подобрать под свой голос.</p>
+      <div class="wz-opts">${list.map(p => `<button class="wz-o${p.name === presetName && !dirty ? ' on' : ''}" data-n="${esc(p.name)}"><i class="ck"></i><b>${esc(p.name)}</b><span>${esc(p.description || '')}</span></button>`).join('')}</div>
+      <div class="fs-line"><button class="sw${APP.autostart ? ' on' : ''}" id="fsAuto"></button>Запускать вместе с Windows и сразу прятаться в трей</div>`;
+  }
+  $('#fsBody').innerHTML = h;
+  $('#fsFoot').innerHTML = '<button class="linkbtn" data-a="skip">Пропустить настройку</button><span class="grow"></span>' + (s > 0 ? '<button class="btn" data-a="back">Назад</button>' : '')
+    + (s < FS_STEPS.length - 1 ? '<button class="btn primary" data-a="next">Дальше</button>' : '<button class="btn" data-a="match">Подобрать под мой голос</button><button class="btn primary" data-a="done">Готово</button>');
+  const pick = (id, real) => { const el = $(id); if (el) { el.value = $(real).value; el.onchange = () => { $(real).value = el.value; $(real).dispatchEvent(new Event('change')); }; } };
+  pick('#fsIn', '#inDev'); pick('#fsHp', '#hpDev');
+  const g = $('#fsGain');
+  if (g) {
+    paintSlider(g, 'fsGainV');
+    g.oninput = () => { const ig = $('#inGain'); ig.value = g.value; ig.dispatchEvent(new Event('input')); paintSlider(g, 'fsGainV'); };
+  }
+  const mon = $('#fsMon'); if (mon) mon.onclick = () => { $('#hpOn').click(); mon.classList.toggle('on', ST.monitorEnabled); };
+  const au = $('#fsAuto'); if (au) au.onclick = () => saveAppOpts({ autostart: !APP.autostart, startMinimized: true }).catch(() => {});
+}
+$('#fsBody').onclick = e => {
+  const o = e.target.closest('.wz-o');
+  if (o) { $$('#fsBody .wz-o').forEach(x => x.classList.toggle('on', x === o)); loadChainPreset(o.dataset.n); return; }
+  const b = e.target.closest('[data-a="recheck"]');
+  if (b) loadDevices().then(() => toast(DEV.cable ? 'Кабель найден: ' + DEV.cable.name : 'Кабель пока не найден'));
+};
+$('#fsFoot').onclick = e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const a = b.dataset.a;
+  if (a === 'next') { FS.step = Math.min(FS_STEPS.length - 1, FS.step + 1); fsRender(); }
+  else if (a === 'back') { FS.step = Math.max(0, FS.step - 1); fsRender(); }
+  else if (a === 'skip') fsClose(false);
+  else if (a === 'done') { fsClose(true); toast('Готово! Голос обрабатывается — проверь себя в наушниках'); }
+  else if (a === 'match') { fsClose(true); wzOpen(); }
+};
+$('#fsX').onclick = () => fsClose(false);
 
 // ---------- init ----------
 buildMacros(); buildChain(); setPresetName(''); paintSliders(); updLatency();
@@ -2021,7 +2247,10 @@ async function init() {
     Object.keys(ST).forEach(k => { if (settings[k] !== undefined) ST[k] = settings[k]; });
     applyChain(settings.chain);
     setPresetName(settings.chainPreset); setDirty(false);
+    APP.autostart = !!settings.autostart; APP.startMinimized = settings.startMinimized !== false;
+    if (settings.hotkeys) APP.hotkeys = settings.hotkeys;
   }
+  updAppOpts();
   const state = await VC.getState().catch(() => null);
   if (state) applyChain(state);
   // First start with the rack: only the modules that are on are in the list, the rest wait in «Добавить модуль».
@@ -2033,8 +2262,13 @@ async function init() {
   paintSliders(); updOutputs(); updHpSrc(); refreshAll();
   await Promise.all(MODS.map(m => VC.listPresets(m.id).then(l => { MPL[m.id] = l || []; }).catch(() => { MPL[m.id] = []; })));
   if (!$('#view-detail').hidden) renderParams();
+  histReset();
   await loadDevices();
   await refreshStatus();
+  if (settings && settings.setupDone === false) fsOpen();
+  // What went wrong while starting (settings partly reset, a busy shortcut…): also in VoiceChain.log.
+  const issues = await VC.takeIssues().catch(() => []);
+  if (issues && issues.length) toast(issues.join(' · '), 10000);
 }
 
 VC.onMeters(onMeters);
@@ -2054,6 +2288,10 @@ setInterval(() => {
   setMeter('#mHp', fresh && ST.monitorEnabled ? S.hpL : -120, 'hp', dt);
   setMeter('#mCb', fresh && ST.cableEnabled && !C.cableMuted ? S.cbL : -120, 'cb', dt);
   $('#clip').classList.toggle('on', S.clipT > 0);
+  if (!$('#fs').hidden) {
+    if ($('#fsMeter')) setMeter('#fsMeter', fresh ? S.inL : -120, 'fsIn', dt);
+    if ($('#fsHpMeter')) setMeter('#fsHpMeter', fresh && ST.monitorEnabled ? S.hpL : -120, 'fsHp', dt);
+  }
   if (!$('#view-simple').hidden) { if (WF.mode === 'spec') drawMain(); else updBypBadge(); updMacroAct(); }
   else if (edCv) { const [c, w, h] = fit(edCv); VIZ[selMod].draw(c, w, h); }
   updTileAct();

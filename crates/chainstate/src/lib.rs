@@ -2,6 +2,7 @@
 //! built-in presets, the voice wizard's plan → chain step, and the translation to DSP params.
 //! No I/O and no Tauri here, so all of it is tested on any OS.
 
+pub mod bundle;
 mod chain;
 mod modules;
 pub mod presets;

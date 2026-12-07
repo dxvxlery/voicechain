@@ -5,6 +5,7 @@
     available: true,
     listDevices: () => T.core.invoke('list_devices'),
     getSettings: () => T.core.invoke('get_settings'),
+    takeIssues: () => T.core.invoke('take_issues'),
     getEngineStatus: () => T.core.invoke('get_engine_status'),
     setAudio: (cfg) => T.core.invoke('set_audio', { cfg }),
     setControl: (name, value) => T.core.invoke('set_control', { name, value }),
@@ -22,7 +23,10 @@
     voiceCaptureStatus: () => T.core.invoke('voice_capture_status'),
     voiceCaptureCancel: () => T.core.invoke('voice_capture_cancel'),
     voiceCaptureFinish: (goals) => T.core.invoke('voice_capture_finish', { goals }),
-    setAppSettings: (autostart, hotkeys) => T.core.invoke('set_app_settings', { autostart, hotkeys }),
+    setAppSettings: (autostart, startMinimized, hotkeys) => T.core.invoke('set_app_settings', { autostart, startMinimized, hotkeys }),
+    finishSetup: () => T.core.invoke('finish_setup'),
+    exportPresets: (current) => T.core.invoke('export_presets', { current: current ?? null }),
+    importPresets: (text) => T.core.invoke('import_presets', { text }),
     onMeters: (cb) => T.event.listen('meters', (e) => cb(e.payload)),
     onEngine: (cb) => T.event.listen('engine', (e) => cb(e.payload)),
     onControls: (cb) => T.event.listen('controls', (e) => cb(e.payload)),
@@ -62,7 +66,8 @@
       inputId: null, inputChannel: null, monitorId: null, cableId: null, mode: 'shared', bufferFrames: 128,
       asioDriver: null, asioInput: 0, asioOutput: 0,
       inputGainDb: 0, monitorEnabled: true, monitorGainDb: -6, monitorRaw: false, cableEnabled: true, cableGainDb: 0,
-      autostart: false, hotkeys: { muteCable: 'Ctrl+Alt+M', bypass: 'Ctrl+Alt+B' }, chainPreset: 'Стрим',
+      autostart: false, startMinimized: true, setupDone: location.hash.includes('setup') ? false : true,
+      hotkeys: { muteCable: 'Ctrl+Alt+M', bypass: 'Ctrl+Alt+B' }, chainPreset: 'Стрим',
     };
     // Preview only: open the page with #stress to see dropouts while the buffer is below 256.
     const stressed = () => location.hash.includes('stress') && settings.mode !== 'shared' && settings.bufferFrames < 256;
@@ -83,7 +88,8 @@
 
     // Two steady rings of the "room": they sound only with the voice and build up while it lasts.
     const RINGS = [{ f: 480, db: 9, prom: 3.6 }, { f: 2200, db: 11, prom: 4.4 }];
-    const binF = (i) => 25 * Math.pow(19000 / 25, i / 139);
+    const SP = SCHEMA.spectrum;
+    const binF = (i) => SP.fMin * Math.pow(SP.fMax / SP.fMin, i / (SP.bins - 1));
     const ringCut = (f) => {
       const r = state.chain.res;
       if (!r.enabled) return 0;
@@ -100,14 +106,14 @@
       const breathy = !talk && Math.abs(Math.sin(t * 0.45)) < 0.25;
       const level = talk ? -20 + Math.sin(t * 27) * 5 - 6 * Math.max(0, Math.sin(t * 0.21)) : breathy ? -44 + Math.random() * 3 : -60;
       const pitch = 1 + 0.06 * Math.sin(t * 2.3);
-      const spec = (gain, after) => Array.from({ length: 140 }, (_, i) => {
+      const spec = (gain, after) => Array.from({ length: SP.bins }, (_, i) => {
         const f = binF(i);
         let voice = talk ? -30 - 6 * Math.abs(Math.log2(f / 400)) + 3 * Math.sin(Math.log2(f / (130 * pitch)) * Math.PI * 2) : -120;
         if (talk) RINGS.forEach((r) => { const d = Math.log2(f / r.f) / 0.09; voice += (r.db - (after ? ringCut(r.f) : 0)) * persist * Math.exp(-d * d / 2); });
         const noise = -66 - 2 * Math.log2(f / 1000) + gain;
         return 10 * Math.log10(10 ** (voice / 10) + 10 ** (noise / 10)) + (Math.random() - 0.5) * 2;
       });
-      const resHeat = Array.from({ length: 140 }, (_, i) => {
+      const resHeat = Array.from({ length: SP.bins }, (_, i) => {
         const f = binF(i);
         let hv = 0;
         RINGS.forEach((r) => { const d = Math.log2(f / r.f) / 0.1; hv += 5 * persist * Math.exp(-d * d / 2); });
@@ -118,7 +124,7 @@
       nyGr += ((ny.enabled && talk ? 4 + ny.drive * 0.18 + Math.sin(t * 9) * 2.5 : 0) - nyGr) * (0.1 + ny.speed / 400);
       const out = state.controls.bypass ? level : Math.min(-1, level + 4);
       // Multiband: each band sees a bit less of the voice than the one below it.
-      const mb = state.chain.mb, mbGr = Array(6).fill(0);
+      const mb = state.chain.mb, mbGr = Array(SCHEMA.mbMaxBands).fill(0);
       if (mb.enabled && talk) for (let i = 0; i < mb.count; i++) {
         const b = mb.bands[i]; if (!b.on) continue;
         const lv = level + 10 - 4 * i + Math.sin(t * 5 + i) * 3;
@@ -223,6 +229,7 @@
       openAsioPanel: () => (asioOn() ? ok() : Promise.reject('Панель доступна, когда звук идёт через ASIO')),
       onWarning: () => Promise.resolve(() => {}),
       getSettings: () => ok({ ...settings, chain: state.chain }),
+      takeIssues: () => ok([]),
       getEngineStatus: () => ok({ running: true, message: null }),
       setAudio: (cfg) => { Object.assign(settings, cfg); return ok(); },
       setControl: (name, value) => {
@@ -276,7 +283,30 @@
         fire('state', state.chain);
         return ok(state.chain);
       },
-      setAppSettings: (autostart, hotkeys) => { settings.autostart = autostart; settings.hotkeys = hotkeys; return ok(); },
+      setAppSettings: (autostart, startMinimized, hotkeys) => { Object.assign(settings, { autostart, startMinimized, hotkeys }); return ok(); },
+      finishSetup: () => { settings.setupDone = true; return ok(); },
+      // The preview has no file system: export only reports where the real app would put the file.
+      exportPresets: (current) => {
+        const own = Object.values(state.userPresets).reduce((n, s) => n + Object.keys(s).length, 0);
+        if (!current && !own) return Promise.reject('Своих пресетов пока нет — сначала сохрани хотя бы один');
+        return ok('C:\\Users\\you\\Downloads\\VoiceChain — ' + (current || 'мои пресеты') + '.vcpreset.json');
+      },
+      importPresets: (text) => {
+        let raw; try { raw = JSON.parse(text); } catch { return Promise.reject('Это не файл пресетов VoiceChain: внутри не JSON'); }
+        const list = Array.isArray(raw.presets) ? raw.presets : raw.values ? [raw] : null;
+        if (!list) return Promise.reject('Это не файл пресетов VoiceChain');
+        const rep = { added: [], same: 0, rejected: [], scopes: [] };
+        list.forEach((e) => {
+          const scope = e.scope || 'chain';
+          if (!e.name || !e.values || (scope !== 'chain' && !SCHEMA.modulePresets[scope] && !(scope in state.chain))) { rep.rejected.push('«' + (e.name || '?') + '»: повреждён'); return; }
+          const bag = (state.userPresets[scope] ||= {});
+          let name = e.name, i = 2;
+          while (bag[name]) name = e.name + ' ' + i++;
+          bag[name] = copy(e.values); rep.added.push(name);
+          if (!rep.scopes.includes(scope)) rep.scopes.push(scope);
+        });
+        return ok(rep);
+      },
       onMeters: on('meters'),
       onEngine: on('engine'),
       onControls: on('controls'),

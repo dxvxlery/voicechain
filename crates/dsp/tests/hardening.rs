@@ -41,7 +41,7 @@ fn hostile_params_never_poison_the_audio() {
 
         let out = run(
             Gate::new(SR),
-            GateParams { threshold_db: bad, range_db: bad, attack_ms: bad, hold_ms: bad, release_ms: bad, hysteresis_db: bad },
+            GateParams { threshold_db: bad, range_db: bad, attack_ms: bad, hold_ms: bad, release_ms: bad, hysteresis_db: bad, auto_threshold: true, auto_margin_db: bad },
         );
         assert!(all_finite(&out), "gate with {bad}");
 
@@ -55,6 +55,9 @@ fn hostile_params_never_poison_the_audio() {
                 shape: DeEssShape::Bell,
                 attack_ms: bad,
                 release_ms: bad,
+                detect: DeEssDetect::Ratio,
+                ratio_db: bad,
+                auto_freq: true,
             },
         );
         assert!(all_finite(&out), "de-esser with {bad}");

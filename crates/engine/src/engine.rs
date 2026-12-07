@@ -1,3 +1,5 @@
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -13,31 +15,63 @@ use crate::win::asio::{self, AsioCmd, AsioSetup, AsioWiring};
 use crate::win::capture::{self, CaptureSetup};
 use crate::win::pipeline::Outputs;
 use crate::win::render::{self, RenderSetup};
-use crate::win::{notify, os_err, Event};
+use crate::win::notify::{self, Watched};
+use crate::win::{os_err, Event};
 
 #[derive(Default)]
 pub(crate) struct Shared {
     pub meters: MeterCells,
+    /// Уже сообщили о пропаже/отказе: вход, наушники, кабель. Второй раз не шлём.
     lost: [AtomicBool; 3],
 }
 
 impl Shared {
-    pub fn report_lost(&self, role: DeviceRole, tx: &Sender<EngineEvent>) {
+    fn first_report(&self, role: DeviceRole) -> bool {
         let i = match role {
             DeviceRole::Input => 0,
             DeviceRole::Monitor => 1,
             DeviceRole::Cable => 2,
         };
-        if !self.lost[i].swap(true, Relaxed) {
-            let _ = tx.send(EngineEvent::DeviceLost(role));
+        !self.lost[i].swap(true, Relaxed)
+    }
+
+    /// Устройство пропало. Кабель не обязателен: о нём только предупреждение, остальное работает.
+    pub fn report_lost(&self, role: DeviceRole, name: &str, tx: &Sender<EngineEvent>) {
+        match role {
+            DeviceRole::Cable => self.report(role, EngineError::Disconnected(name.to_string()), tx),
+            _ => {
+                if self.first_report(role) {
+                    let _ = tx.send(EngineEvent::DeviceLost(role));
+                }
+            }
+        }
+    }
+
+    /// Поток устройства остановился с ошибкой. Для кабеля это предупреждение (один раз), для
+    /// входа и наушников — ошибка движка, после которой приложение его перезапускает.
+    pub fn report(&self, role: DeviceRole, e: EngineError, tx: &Sender<EngineEvent>) {
+        match role {
+            DeviceRole::Cable => {
+                if self.first_report(role) {
+                    let _ = tx.send(EngineEvent::Warning(e));
+                }
+            }
+            _ => {
+                let _ = tx.send(EngineEvent::Error(e));
+            }
         }
     }
 }
 
 pub(crate) struct StreamInfo {
     pub id: String,
+    pub name: String,
     pub rate: u32,
     pub period: u32,
+    /// Device-side delay in frames at `rate`: the queued endpoint buffer for render (plus the
+    /// cable limiter's lookahead), one period for capture.
+    pub latency: u32,
+    /// Ring fill the render side keeps, in input frames (0 for capture).
     pub target_fill: usize,
 }
 
@@ -50,10 +84,29 @@ pub struct Engine {
     asio: Option<(AsioInfo, Arc<AsioCmd>)>,
 }
 
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, EngineError> {
+pub(crate) fn panic_text(p: &(dyn Any + Send)) -> &str {
+    p.downcast_ref::<&str>()
+        .copied()
+        .or_else(|| p.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("неизвестная ошибка")
+}
+
+/// Запускает поток движка. Паника в нём не роняет приложение: она уходит событием `on_panic`
+/// (ошибка — приложение перезапустит движок, предупреждение — для необязательного кабеля).
+fn spawn(
+    name: &'static str,
+    events: &Sender<EngineEvent>,
+    on_panic: fn(EngineError) -> EngineEvent,
+    f: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>, EngineError> {
+    let tx = events.clone();
     std::thread::Builder::new()
         .name(name.to_string())
-        .spawn(f)
+        .spawn(move || {
+            if let Err(p) = catch_unwind(AssertUnwindSafe(f)) {
+                let _ = tx.send(on_panic(EngineError::Internal(format!("{name}: {}", panic_text(&*p)))));
+            }
+        })
         .map_err(|_| EngineError::Os { context: "spawn thread", code: -1 })
 }
 
@@ -61,7 +114,7 @@ fn dead_thread(context: &'static str) -> EngineError {
     EngineError::Os { context, code: -1 }
 }
 
-fn ms(frames: f32, rate: u32) -> f32 {
+pub(crate) fn ms(frames: f32, rate: u32) -> f32 {
     frames * 1000.0 / rate.max(1) as f32
 }
 
@@ -110,7 +163,7 @@ impl Engine {
             init: cap_init_tx,
             wiring: wire_rx,
         };
-        self.threads.push(spawn("vc-capture", move || capture::run(cap_setup))?);
+        self.threads.push(spawn("vc-capture", &ev_tx, EngineEvent::Error, move || capture::run(cap_setup))?);
 
         let cap = match cap_init_rx.recv() {
             Ok(Ok(info)) => info,
@@ -141,7 +194,7 @@ impl Engine {
             stop: self.stop.clone(),
             init: mon_init_tx,
         };
-        self.threads.push(spawn("vc-monitor", move || render::run(mon_setup)).map_err(fail)?);
+        self.threads.push(spawn("vc-monitor", &ev_tx, EngineEvent::Error, move || render::run(mon_setup)).map_err(fail)?);
         let mon = match mon_init_rx.recv() {
             Ok(Ok(info)) => info,
             Ok(Err(e)) => return Err(fail(e)),
@@ -153,19 +206,25 @@ impl Engine {
 
         let m = &self.shared.meters;
         m.set_format(rate, cap.period);
-        m.set_lat_in(ms(cap.period as f32, rate));
-        m.set_lat_out(ms(mon.period as f32, mon.rate) + ms(mon.target_fill as f32, rate));
+        m.set_lat_in(ms(cap.latency as f32, rate));
+        m.set_lat_out(ms(mon.latency as f32, mon.rate) + ms(mon.target_fill as f32, rate));
 
         let wiring = Outputs { monitor: Some(mon_p), cable, tap_raw, tap_processed };
         if wire_tx.send(Some(wiring)).is_err() {
             return Err(dead_thread("capture thread"));
         }
 
-        let mut ids = vec![(DeviceRole::Input, cap.id), (DeviceRole::Monitor, mon.id)];
+        let mut watched = vec![Watched::new(DeviceRole::Input, cap), Watched::new(DeviceRole::Monitor, mon)];
         if let Some(c) = cable_info {
-            ids.push((DeviceRole::Cable, c.id));
+            watched.push(Watched::new(DeviceRole::Cable, c));
         }
-        self.spawn_notify(ids, &ev_tx);
+        // Выбрано «по умолчанию» — идём за устройством Windows по умолчанию, когда его меняют.
+        let follow = [(DeviceRole::Input, &cfg.input_id), (DeviceRole::Monitor, &cfg.monitor_id)]
+            .into_iter()
+            .filter(|(_, id)| id.is_none())
+            .map(|(r, _)| r)
+            .collect();
+        self.spawn_notify(watched, follow, &ev_tx);
         Ok(())
     }
 
@@ -192,7 +251,7 @@ impl Engine {
             init: init_tx,
             wiring: wire_rx,
         };
-        self.threads.push(spawn("vc-asio", move || asio::run(setup))?);
+        self.threads.push(spawn("vc-asio", &ev_tx, EngineEvent::Error, move || asio::run(setup))?);
 
         let started = match init_rx.recv() {
             Ok(Ok(s)) => s,
@@ -214,7 +273,7 @@ impl Engine {
         }
 
         if let Some(c) = cable_info {
-            self.spawn_notify(vec![(DeviceRole::Cable, c.id)], &ev_tx);
+            self.spawn_notify(vec![Watched::new(DeviceRole::Cable, c)], Vec::new(), &ev_tx);
         }
         self.asio = Some((started.info, cmd));
         Ok(())
@@ -247,12 +306,13 @@ impl Engine {
             stop: self.stop.clone(),
             init: init_tx,
         };
-        match spawn("vc-cable", move || render::run(setup)) {
+        match spawn("vc-cable", ev_tx, EngineEvent::Warning, move || render::run(setup)) {
             Ok(h) => {
                 self.threads.push(h);
                 match init_rx.recv() {
                     Ok(Ok(info)) => {
-                        self.shared.meters.set_lat_cable(ms(info.period as f32, info.rate) + ms(info.target_fill as f32, rate));
+                        // Starting value; the cable thread keeps it current as its target adapts.
+                        self.shared.meters.set_lat_cable(ms(info.latency as f32, info.rate) + ms(info.target_fill as f32, rate));
                         (Some(p), Some(info))
                     }
                     Ok(Err(e)) => {
@@ -276,9 +336,9 @@ impl Engine {
         (raw_p, proc_p)
     }
 
-    fn spawn_notify(&mut self, ids: Vec<(DeviceRole, String)>, ev_tx: &Sender<EngineEvent>) {
+    fn spawn_notify(&mut self, watched: Vec<Watched>, follow: Vec<DeviceRole>, ev_tx: &Sender<EngineEvent>) {
         let (sh, tx, st) = (self.shared.clone(), ev_tx.clone(), self.stop.clone());
-        if let Ok(h) = spawn("vc-devices", move || notify::run(ids, tx, sh, st)) {
+        if let Ok(h) = spawn("vc-devices", ev_tx, EngineEvent::Error, move || notify::run(watched, follow, tx, sh, st)) {
             self.threads.push(h);
         }
     }

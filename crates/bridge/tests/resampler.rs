@@ -177,3 +177,33 @@ fn waits_for_target_before_starting() {
     assert!(out.iter().all(|v| *v == 0.0));
     assert_eq!(c.len(), 200);
 }
+
+/// Two clocks a few ppm apart sweep the fractional phase several times a second. The level of
+/// the top end must not follow it: a cubic lost 1–5 dB at 18 kHz depending on the phase, and
+/// the air of the voice audibly fluttered in the cable.
+#[test]
+fn top_end_keeps_its_level_under_drift() {
+    let s = Sim {
+        in_rate: 48000,
+        out_rate: 48000,
+        drift_ppm: 30.0,
+        pblock: 128,
+        cblock: 96,
+        target: 480,
+        seconds: 20.0,
+        freq: 18000.0,
+        pause: None,
+    };
+    let r = run(&s);
+    assert_finite(&r.out);
+    let tail = &r.out[r.out.len() - 48000 * 10..];
+    let want = 0.5 / 2f64.sqrt();
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for w in tail.chunks_exact(480) {
+        let rms = (w.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt();
+        let db = 20.0 * (rms / want).log10();
+        lo = lo.min(db);
+        hi = hi.max(db);
+    }
+    assert!(lo > -0.3 && hi < 0.3, "18 кГц гуляет от {lo:.2} до {hi:.2} дБ");
+}

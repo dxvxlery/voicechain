@@ -1,6 +1,6 @@
 # Пресет Audition `vox.sesx`: что внутри и как повторить в VoiceChain
 
-Исследование без кода. Источники: файл сессии `C:\Users\Vingardium\Desktop\vox.sesx` (прочитан целиком),
+Исследование без кода. Источники: файл сессии `vox.sesx` (прочитан целиком),
 читаемые ресурсы установленного Audition 25.3 (заводские пресеты стоек в `EffectPresets.xml`,
 `Favorites.xml`, локализованные строки `dict/*/zdictionary_AUDT_*.dat`), публичная справка Adobe
 (helpx.adobe.com, разделы «Amplitude and compression», «Filter and equalizer», «Noise reduction/restoration»,

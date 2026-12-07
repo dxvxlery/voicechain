@@ -3,7 +3,9 @@
 mod asio_sample;
 mod controls;
 mod convert;
+mod drift;
 mod error;
+mod fpu;
 mod meters;
 mod types;
 

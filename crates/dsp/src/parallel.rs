@@ -10,6 +10,8 @@ const GLIDE_MS: f32 = 30.0;
 const LOW_HZ: f32 = 120.0;
 const HIGH_HZ: f32 = 6_000.0;
 const SHELF_Q: f32 = 0.7;
+/// Размер блока, которым идёт сжатая копия: буфер фиксированный, без выделений в process.
+const CHUNK: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParallelParams {
@@ -65,7 +67,7 @@ pub struct Parallel {
     low: Biquad,
     high: Biquad,
     blend: Smoother,
-    wet: Vec<f32>,
+    wet: [f32; CHUNK],
 }
 
 impl Parallel {
@@ -78,7 +80,7 @@ impl Parallel {
             low: Biquad::default(),
             high: Biquad::default(),
             blend: Smoother::new(params.blend / 100.0),
-            wet: Vec::new(),
+            wet: [0.0; CHUNK],
         };
         p.set_sample_rate(sample_rate);
         p
@@ -125,17 +127,16 @@ impl Module for Parallel {
     }
 
     fn process(&mut self, buf: &mut [f32]) {
-        if self.wet.len() < buf.len() {
-            self.wet.resize(buf.len(), 0.0);
-        }
-        let wet = &mut self.wet[..buf.len()];
-        wet.copy_from_slice(buf);
-        self.comp.process(wet);
-        for (x, w) in buf.iter_mut().zip(wet.iter()) {
-            let b = self.blend.next();
-            let y = self.high.tick(self.low.tick(*w));
-            // Сумма громче оригинала; делим так, чтобы на типичной речи уровень почти не менялся.
-            *x = (*x + y * b) / (1.0 + 0.5 * b);
+        for chunk in buf.chunks_mut(CHUNK) {
+            let wet = &mut self.wet[..chunk.len()];
+            wet.copy_from_slice(chunk);
+            self.comp.process(wet);
+            for (x, w) in chunk.iter_mut().zip(wet.iter()) {
+                let b = self.blend.next();
+                let y = self.high.tick(self.low.tick(*w));
+                // Сумма громче оригинала; делим так, чтобы на типичной речи уровень почти не менялся.
+                *x = (*x + y * b) / (1.0 + 0.5 * b);
+            }
         }
         self.low.flush();
         self.high.flush();

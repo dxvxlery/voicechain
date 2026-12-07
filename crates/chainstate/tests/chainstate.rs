@@ -249,6 +249,18 @@ fn exported_ranges_are_the_ones_validation_clamps_to() {
 }
 
 #[test]
+fn a_module_that_does_not_parse_resets_alone() {
+    let raw = json!({ "sat": { "enabled": true, "mode": "laser" }, "comp": { "enabled": true, "thr": -30.0 }, "post_tone": true });
+    let (c, rejected) = ChainState::from_map_lenient(raw.as_object().unwrap());
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(rejected[0].starts_with("sat:"), "{rejected:?}");
+    assert_eq!(c.sat, ChainState::default().sat);
+    assert_eq!(c.comp.thr, -30.0);
+    assert!(c.comp.enabled);
+    assert!(c.post_tone);
+}
+
+#[test]
 fn ui_schema_file_is_up_to_date() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/ui/schema.js");
     let want = ui_schema_js();

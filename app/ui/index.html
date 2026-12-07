@@ -15,6 +15,10 @@
     <button class="btn preset-btn" id="presetBtn"><span class="pl">Пресет</span><span id="presetName"></span><span class="dirty" id="presetDirty" hidden>изменён</span><svg viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="menu" id="presetMenu" hidden></div>
   </div>
+  <div class="hist">
+    <button class="btn ic" id="undoBtn" title="Отменить (Ctrl+Z)" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/></svg></button>
+    <button class="btn ic" id="redoBtn" title="Повторить (Ctrl+Y)" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.5l3 3-3 3"/><path d="M13.5 6.5h-7a4 4 0 0 0 0 8H9"/></svg></button>
+  </div>
   <div class="seg" id="viewSeg"><button data-v="simple" class="on">Просто</button><button data-v="detail">Подробно</button></div>
   <div class="grow"></div>
   <button class="btn lat-chip" id="latChip" title="От микрофона до наушников. Нажми — драйвер и буфер"><span class="pl">Задержка</span><b id="latChipN">—</b><span class="lat-mini"><i class="c-in" id="lcIn"></i><i class="c-pr" id="lcPr"></i><i class="c-out" id="lcOut"></i></span></button>
@@ -34,7 +38,7 @@
     </section>
 
     <section class="side-chain">
-      <div class="rk-h"><h6>Цепочка</h6><span id="rkCount"></span></div>
+      <div class="rk-h"><h6>Цепочка</h6><span id="rkCount"></span><button class="rk-all" id="rkAll"></button></div>
       <div class="rack" id="chain"></div>
       <button class="rk-add" id="rkAdd"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>Добавить модуль</button>
     </section>
@@ -111,7 +115,7 @@
       <button class="x" id="stX" title="Закрыть" style="margin-left:auto">✕</button>
     </div>
     <div class="st-b">
-      <nav class="st-nav" id="stNav"><button data-s="dev" class="on">Устройства</button><button data-s="lat">Задержка и драйвер</button></nav>
+      <nav class="st-nav" id="stNav"><button data-s="dev" class="on">Устройства</button><button data-s="lat">Задержка и драйвер</button><button data-s="gen">Запуск и клавиши</button><button data-s="pre">Импорт и экспорт</button></nav>
       <div class="st-p" data-s="dev">
         <div class="st-r"><label>Микрофон<small>откуда берётся голос</small></label><div class="st-c"><select class="dd" id="inDev"></select></div></div>
         <div class="st-r"><label>Наушники<small>чтобы слышать себя</small></label><div class="st-c"><select class="dd" id="hpDev"></select></div></div>
@@ -140,7 +144,35 @@
         <div class="st-r"><label>Буфер, сэмплов<small>меньше — быстрее, больше — надёжнее</small></label><div class="st-c"><div class="seg full" id="bufSeg"><button data-b="32">32</button><button data-b="64">64</button><button data-b="128">128</button><button data-b="256">256</button></div></div></div>
         <p class="note dim" id="cbNote">В виртуальный кабель звук уходит с небольшим запасом, чтобы Discord не ловил треск. На то, как ты слышишь себя, это не влияет.</p>
       </div>
+      <div class="st-p" data-s="gen" hidden>
+        <div class="st-r"><label>Запускать вместе с Windows<small>голос обработан сразу после входа</small></label><div class="st-c"><button class="sw" id="optAuto"></button></div></div>
+        <div class="st-r"><label>Сразу прятаться в трей<small>когда запускается вместе с Windows</small></label><div class="st-c"><button class="sw" id="optMin"></button><p class="note dim">Окно открывается кликом по значку у часов. Закрытое окно тоже уходит в трей — звук продолжает идти, пока не выберешь «Выход» в меню значка.</p></div></div>
+        <div class="st-r"><label>Горячие клавиши<small>работают, даже когда окно скрыто</small></label><div class="st-c hk">
+          <div><kbd id="hkMute"></kbd><span>заглушить для Discord и вернуть звук</span></div>
+          <div><kbd id="hkByp"></kbd><span>выключить или включить всю обработку</span></div>
+          <div><kbd>Ctrl+Z</kbd><kbd>Ctrl+Y</kbd><span>отменить и повторить в окне</span></div>
+        </div></div>
+        <div class="st-r"><label>Первая настройка<small>микрофон, наушники, кабель</small></label><div class="st-c"><div class="acts"><button class="btn sm" id="setupAgain">Пройти заново</button></div></div></div>
+      </div>
+      <div class="st-p" data-s="pre" hidden>
+        <div class="st-r"><label>Текущие настройки<small>вся цепочка одним файлом</small></label><div class="st-c"><div class="acts"><button class="btn sm" id="expCur">Экспорт в файл</button></div></div></div>
+        <div class="st-r"><label>Все мои пресеты<small>цепочки и отдельных модулей</small></label><div class="st-c"><div class="acts"><button class="btn sm" id="expAll">Экспорт в файл</button></div><p class="note dim">Файл появится в папке «Загрузки», проводник сразу покажет его. Отправь другу или перенеси на другой компьютер.</p></div></div>
+        <div class="st-r"><label>Импорт<small>файл .vcpreset.json</small></label><div class="st-c"><div class="acts"><button class="btn sm primary" id="impBtn">Выбрать файл…</button></div><input type="file" id="impFile" accept=".json,application/json" hidden><div class="imp-rep" id="impRep" hidden></div><p class="note dim">Встроенные и твои пресеты не перезапишутся: при совпадении имени новому добавится номер.</p></div></div>
+      </div>
     </div>
+  </div>
+</div>
+
+<div class="wz" id="fs" hidden>
+  <div class="wz-box fs-box" role="dialog" aria-modal="true" aria-labelledby="fsTitle">
+    <div class="wz-h">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg>
+      <b id="fsTitle">Первая настройка</b><span class="wz-stp" id="fsStep"></span>
+      <div class="wz-steps" id="fsSteps"></div>
+      <button class="x" id="fsX" title="Пропустить настройку">✕</button>
+    </div>
+    <div class="wz-b" id="fsBody"></div>
+    <div class="wz-f" id="fsFoot"></div>
   </div>
 </div>
 

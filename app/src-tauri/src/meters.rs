@@ -12,9 +12,7 @@ use crate::{lk, AppState, MAIN};
 
 const FRAME: Duration = Duration::from_millis(33);
 const FFT_SIZE: usize = 4096;
-const BINS: usize = 140;
-const F_MIN: f32 = 25.0;
-const F_MAX: f32 = 19_000.0;
+use voicechain_chainstate::schema::{SPECTRUM_BINS as BINS, SPECTRUM_F_MAX as F_MAX, SPECTRUM_F_MIN as F_MIN};
 const LIVE_RES_WINDOW_S: f32 = 4.0;
 
 #[derive(Serialize)]
@@ -174,7 +172,7 @@ fn handle_events(app: &AppHandle, events: Vec<EngineEvent>) {
             }
             EngineEvent::Error(e) => state.audio.fail(app, e.to_string()),
             EngineEvent::Warning(e) => {
-                let _ = app.emit("warning", e.to_string());
+                let _ = app.emit("warning", format!("Виртуальный кабель не работает, звук в наушники идёт дальше. {e}"));
             }
             EngineEvent::Reset => {
                 let s = state.settings.get();

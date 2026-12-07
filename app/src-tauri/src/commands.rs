@@ -166,6 +166,13 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings.get()
 }
 
+/// Problems found while starting (settings partly reset, a busy shortcut…) that the user has
+/// not seen yet. Each is returned once.
+#[tauri::command]
+pub fn take_issues(state: State<'_, AppState>) -> Vec<String> {
+    state.settings.take_issues()
+}
+
 #[tauri::command]
 pub fn get_engine_status(state: State<'_, AppState>) -> EngineStatus {
     state.audio.status()
@@ -313,16 +320,64 @@ pub fn set_chain(app: AppHandle, state: State<'_, AppState>, chain: ChainState) 
 }
 
 #[tauri::command]
-pub fn set_app_settings(app: AppHandle, state: State<'_, AppState>, autostart: bool, hotkeys: Hotkeys) -> Result<(), String> {
+pub fn set_app_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    autostart: bool,
+    start_minimized: bool,
+    hotkeys: Hotkeys,
+) -> Result<(), String> {
     crate::hotkeys::validate(&hotkeys)?;
+    // Nothing is saved until both the shortcuts and autostart took: a busy shortcut must not
+    // leave autostart switched and settings written with keys that do not work.
+    let old = state.settings.get().hotkeys;
+    if let Err(e) = crate::hotkeys::apply(&app, &hotkeys) {
+        let _ = crate::hotkeys::apply(&app, &old);
+        return Err(e);
+    }
     let launcher = app.autolaunch();
     let toggled = if autostart { launcher.enable() } else { launcher.disable() };
-    toggled.map_err(|e| format!("Не удалось изменить автозапуск: {e}"))?;
+    if let Err(e) = toggled {
+        let _ = crate::hotkeys::apply(&app, &old);
+        return Err(format!("Не удалось изменить автозапуск: {e}"));
+    }
     state.settings.update(|s| {
         s.autostart = autostart;
-        s.hotkeys = hotkeys.clone();
+        s.start_minimized = start_minimized;
+        s.hotkeys = hotkeys;
     });
-    crate::hotkeys::apply(&app, &hotkeys)
+    Ok(())
+}
+
+/// The first-run setup is done (or skipped): it does not open by itself again.
+#[tauri::command]
+pub fn finish_setup(state: State<'_, AppState>) {
+    state.settings.update(|s| s.setup_done = true);
+}
+
+/// Writes a preset file to Downloads and shows it in Explorer. `current` names the chain as it
+/// is now; without it the file holds every user preset.
+#[tauri::command]
+pub fn export_presets(state: State<'_, AppState>, current: Option<String>) -> Result<String, String> {
+    let (stem, entries) = match current {
+        Some(name) => {
+            let entries = presets::export_chain(&name, &state.settings.get().chain)?;
+            (format!("VoiceChain — {}", entries[0].name), entries)
+        }
+        None => ("VoiceChain — мои пресеты".to_string(), presets::export_all()),
+    };
+    let path = presets::write_file(&stem, entries)?;
+    presets::reveal(&path);
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub fn import_presets(app: AppHandle, text: String) -> Result<presets::ImportReport, String> {
+    let report = presets::import(&text)?;
+    if report.scopes.iter().any(|s| s == "chain") {
+        tray::refresh_menu(&app);
+    }
+    Ok(report)
 }
 
 #[tauri::command]

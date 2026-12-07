@@ -1,7 +1,8 @@
 use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::Arc;
 
-use voicechain_bridge::{Consumer, DriftResampler};
+use voicechain_bridge::{Consumer, DriftResampler, RenderStats, INTERP_DELAY};
+use voicechain_dsp::{Limiter, LimiterParams, Lookahead, Module};
 use windows::Win32::Media::Audio::{eRender, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT};
 
 use super::devices::{enumerator, find_device, friendly_name};
@@ -9,7 +10,8 @@ use super::stream::{open, Stream};
 use super::{audio_err, map_hr, report_stream_failure, wait, ComScope, Event, Mmcss, Wake};
 use crate::controls::Controls;
 use crate::convert::{db_to_lin, from_mono, peak, soft_clip, GainRamp};
-use crate::engine::{Shared, StreamInfo};
+use crate::drift::{CableDrift, JitterTarget};
+use crate::engine::{ms, Shared, StreamInfo};
 use crate::error::EngineError;
 use crate::types::{DeviceRole, EngineEvent, ShareMode};
 
@@ -41,17 +43,63 @@ fn open_render(
     Ok((st, rc))
 }
 
-fn target_fill(role: DeviceRole, in_rate: u32, in_period: u32, out_rate: u32, out_period: u32) -> usize {
-    let pull = (out_period as u64 * in_rate as u64).div_ceil(out_rate.max(1) as u64) as usize;
-    let base = (in_period as usize).max(pull);
-    match role {
-        DeviceRole::Cable => base.max(in_rate as usize / 100) + in_period as usize,
-        _ => base + 32,
+/// Input frames one render period consumes.
+fn pull_frames(in_rate: u32, out_rate: u32, out_period: u32) -> usize {
+    (out_period as u64 * in_rate as u64).div_ceil(out_rate.max(1) as u64) as usize
+}
+
+/// Allowance for wake-up jitter between two threads: ~0.7 ms of time, not a share of the period,
+/// so it stays right when the period shrinks to 2-3 ms.
+fn jitter_margin(in_rate: u32) -> usize {
+    (in_rate as usize * 7 / 10_000).max(32)
+}
+
+/// Fixed monitor target: one period of the slower side (blocks arrive whole) plus jitter allowance.
+fn monitor_fill(in_rate: u32, in_period: u32, out_rate: u32, out_period: u32) -> usize {
+    (in_period as usize).max(pull_frames(in_rate, out_rate, out_period)) + jitter_margin(in_rate)
+}
+
+/// Range of the adaptive cable target. The floor is the monitor's margin; the ceiling is the old
+/// fixed cable margin (>= 10 ms + one input period), which is also where it starts.
+fn cable_fill_range(in_rate: u32, in_period: u32, out_rate: u32, out_period: u32) -> (usize, usize) {
+    let base = (in_period as usize).max(pull_frames(in_rate, out_rate, out_period));
+    let min = base + jitter_margin(in_rate);
+    let max = (base.max(in_rate as usize / 100) + in_period as usize).max(min);
+    (min, max)
+}
+
+/// Safety limiter for the cable only: Discord adds 50-150 ms anyway, so 5 ms of lookahead is
+/// cheap there, while the monitor path stays without it. Built here, outside the loop.
+fn cable_limiter(rate: u32) -> Limiter {
+    let mut l = Limiter::new(rate as f32);
+    l.set_params(&LimiterParams { ceiling_db: -1.0, lookahead: Lookahead::FiveMs, ..Default::default() });
+    l
+}
+
+enum Drift {
+    Fixed(DriftResampler, usize),
+    Adaptive(CableDrift),
+}
+
+impl Drift {
+    fn render(&mut self, src: &mut Consumer, out: &mut [f32]) -> RenderStats {
+        match self {
+            Drift::Fixed(r, _) => r.render(src, out),
+            Drift::Adaptive(r) => r.render(src, out),
+        }
+    }
+
+    fn target(&self) -> usize {
+        match self {
+            Drift::Fixed(_, t) => *t,
+            Drift::Adaptive(r) => r.target(),
+        }
     }
 }
 
 pub(crate) fn run(setup: RenderSetup) {
     let _com = ComScope::mta();
+    crate::fpu::denormals_off();
     let RenderSetup {
         role,
         device_id,
@@ -75,17 +123,37 @@ pub(crate) fn run(setup: RenderSetup) {
         }
     };
     let out_rate = st.format.rate;
-    let fill = target_fill(role, in_rate, in_period, out_rate, st.period_frames);
-    let info = StreamInfo { id: st.id.clone(), rate: out_rate, period: st.period_frames, target_fill: fill };
+    let mut limiter = (role == DeviceRole::Cable).then(|| cable_limiter(out_rate));
+    let mut resampler = match role {
+        DeviceRole::Cable => {
+            let (min, max) = cable_fill_range(in_rate, in_period, out_rate, st.period_frames);
+            let pull = pull_frames(in_rate, out_rate, st.period_frames);
+            Drift::Adaptive(CableDrift::new(in_rate, out_rate, JitterTarget::new(in_rate, pull, min, max)))
+        }
+        _ => {
+            let fill = monitor_fill(in_rate, in_period, out_rate, st.period_frames);
+            Drift::Fixed(DriftResampler::new(in_rate, out_rate, fill), fill)
+        }
+    };
+    // We keep the endpoint buffer full, so a new sample waits the whole buffer, not one period.
+    let out_latency = st.buffer_frames + limiter.as_ref().map_or(0, |l| l.latency_samples() as u32);
+    let info = StreamInfo {
+        id: st.id.clone(),
+        name: st.name.clone(),
+        rate: out_rate,
+        period: st.period_frames,
+        latency: out_latency,
+        target_fill: resampler.target(),
+    };
     if init.send(Ok(info)).is_err() {
         return;
     }
 
-    let mut resampler = DriftResampler::new(in_rate, out_rate, fill);
     let align = st.format.block_align as usize;
     let mut mono = vec![0.0f32; st.buffer_frames as usize];
     let mut gain = GainRamp::new(0.0);
     let mut primed = false;
+    let mut misses = 0u32;
 
     unsafe {
         if rc.GetBuffer(st.buffer_frames).is_ok() {
@@ -93,18 +161,22 @@ pub(crate) fn run(setup: RenderSetup) {
         }
     }
 
-    let _mmcss = Mmcss::pro_audio();
+    let _mmcss = if role == DeviceRole::Cable { Mmcss::high() } else { Mmcss::critical() };
     if let Err(e) = unsafe { st.client.Start() } {
-        let _ = events.send(EngineEvent::Error(map_hr(e.code(), &st.name, "Start(render)")));
+        shared.report(role, map_hr(e.code(), &st.name, "Start(render)"), &events);
         return;
     }
 
     loop {
-        match wait(&stop, &st.event, 2000) {
+        match wait(&stop, &st.event, &mut misses) {
             Wake::Stop => break,
             Wake::Timeout => continue,
+            Wake::Stalled => {
+                shared.report(role, EngineError::Stalled(st.name.clone()), &events);
+                break;
+            }
             Wake::Failed => {
-                let _ = events.send(EngineEvent::Error(EngineError::Os { context: "WaitForMultipleObjects", code: -1 }));
+                shared.report(role, EngineError::Os { context: "WaitForMultipleObjects", code: -1 }, &events);
                 break;
             }
             Wake::Ready => {}
@@ -148,12 +220,19 @@ pub(crate) fn run(setup: RenderSetup) {
             _ => (controls.monitor_enabled(), controls.monitor_gain_db()),
         };
         gain.apply(if enabled { db_to_lin(gain_db) } else { 0.0 }, out);
-        if role == DeviceRole::Monitor {
-            soft_clip(out);
+        match limiter.as_mut() {
+            // After the cable gain, so a boost cannot push the cable past the ceiling either.
+            Some(l) => l.process(out),
+            None => soft_clip(out),
         }
         let pk = peak(out);
         match role {
-            DeviceRole::Cable => shared.meters.cable(pk),
+            DeviceRole::Cable => {
+                shared.meters.cable(pk);
+                // The target moves on its own; keep the meter in step with it.
+                // Plus the interpolator's centre (the limiter's lookahead is in `out_latency`).
+                shared.meters.set_lat_cable(ms(out_latency as f32, out_rate) + ms(resampler.target() as f32 + INTERP_DELAY as f32, in_rate));
+            }
             _ => shared.meters.monitor(pk),
         }
 
