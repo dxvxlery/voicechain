@@ -25,6 +25,15 @@ docker run --rm --memory 6g -v "${PWD}:/work" -w /work -v voicechain-cargo:/usr/
 Готовый `voicechain.exe` лежит в томе `voicechain-target` (`/target/x86_64-pc-windows-gnu/release/`).
 Шейдеры GPUI заранее скомпилированы в `tools/gpui-shaders` (пересборка: `tools/gpui-shaders/build.sh`).
 
+## CI
+
+Сборки в GitHub Actions запускаются только вручную (Actions → workflow → Run workflow):
+
+- **Build Windows** — собирает `voicechain.exe` (кросс-компиляция на Linux, как в Docker) и кладёт его в артефакты; если указать тег, создаёт релиз с exe.
+- **Tests** — тесты `dsp`, `bridge`, `analysis`, `chainstate` на Linux; флаг `long` добавляет долгие тесты качества DSP.
+
+Сборок под Linux и macOS нет: звуковой движок пока есть только для Windows (WASAPI и ASIO).
+
 ## Крейты
 
 - `crates/dsp` (`voicechain-dsp`) — модули обработки и цепочка `Chain`; без аллокаций в аудиопотоке.

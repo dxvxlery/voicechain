@@ -5,3 +5,4 @@
 *.pkf binary
 *.exe binary
 *.dll binary
+*.cso binary

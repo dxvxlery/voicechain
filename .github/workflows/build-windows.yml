@@ -1,0 +1,68 @@
+name: Build Windows
+
+# Manual only: Actions → Build Windows → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag for a GitHub release (e.g. v0.2.0). Empty = only an artifact."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    # Cross-compiled on Linux, the same way as the local Docker build (docker/dev.Dockerfile).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      # Precompiled Direct3D shaders: fxc.exe only runs on Windows.
+      GPUI_SHADERS_DIR: ${{ github.workspace }}/tools/gpui-shaders
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: MinGW toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-gnu
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build --release --locked -p voicechain-desktop --target x86_64-pc-windows-gnu
+
+      - name: Package
+        run: |
+          mkdir -p out
+          cp target/x86_64-pc-windows-gnu/release/voicechain.exe out/voicechain.exe
+          ls -la out
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: voicechain-windows-x64
+          path: out/voicechain.exe
+          if-no-files-found: error
+
+      - name: Release
+        if: ${{ inputs.release_tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: VoiceChain ${{ inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          files: out/voicechain.exe
+          fail_on_unmatched_files: true

@@ -1,12 +1,35 @@
+# Rust build output (workspace and the standalone spike)
 /target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Local builds and test material
 /dist/
+/samples/
+*.wav
+*.flac
+*.mp3
 *.log
+
+# Secrets
 .env
 .env.*
 !.env.example
-/samples/
+
+# Python helpers (tools/measure)
 __pycache__/
 *.pyc
+.venv/
+venv/
+
+# Local editor settings
 .vscode/
 .idea/
+*.swp
+*~
+
+# OS files
 Thumbs.db
+desktop.ini
+.DS_Store
