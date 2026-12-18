@@ -1,0 +1,21 @@
+[package]
+name = "vc-gpui-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "vc-gpui-probe"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = "0.3"
+
+# Standalone: not part of the voice-chain workspace while GPUI is being tried out.
+[workspace]
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = "thin"

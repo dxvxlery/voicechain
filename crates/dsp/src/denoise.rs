@@ -14,6 +14,7 @@
 //! State is struct-of-arrays in fixed-size arrays so the per-band loops vectorise.
 
 use crate::neural::{Neural, NEURAL_RATE};
+use crate::spectral::Spectral;
 use crate::util::{
     bandpass, clamp_or, flush, high_shelf_bilinear, highpass, low_shelf_bilinear, lowpass, one_pole_coef, Angle,
     Coefs, Smoother,
@@ -56,6 +57,26 @@ const CAP_AFTER_ROTATIONS: usize = 2 * SUB_WINDOWS;
 /// The window minimum of smoothed noise sits about this far under its mean; the estimate is
 /// pulled down to it at once when the noise drops.
 const MIN_BIAS_DB: f32 = 3.0;
+/// The minimum is searched on an envelope of its own that settles within this time at most, so
+/// the noise level of a pause shows inside the pause. On the level envelope (up to 300 ms in
+/// the narrow low bands) a 0.4 s pause brings a baritone's harmonics down only ~7 dB: the voice
+/// itself became the noise floor and its lows were cut by up to 10 dB.
+const FLOOR_MAX_MS: f32 = 100.0;
+/// The faster envelope's minimum sits lower on steady noise; it is lifted by Martin's bias ratio
+/// to this power. 1 would be the theory; on the test scene (tests/denoise_quality.rs) a fan
+/// that gets 10 dB louder is then learned ~1 s later, 2.5 learns it as soon as before while a
+/// baritone's lows keep within 0.3 dB (chainstate tests/baritone_presets.rs).
+const FLOOR_BIAS_POWER: f32 = 2.5;
+
+/// How far the minimum of a smoothed noise envelope sits below its mean (a power ratio ≥ 1):
+/// Martin's approximation 1 + (D − 1)·2/Q, with Q ≈ 4·B·T degrees of freedom for a one-pole of
+/// time constant `t_s` on a band `bw_hz` wide and D ≈ window/(2·T) independent values.
+fn min_bias(bw_hz: f32, t_s: f32) -> f32 {
+    let window_s = SUB_WINDOWS as f32 * SUB_WINDOW_MS * 0.001;
+    let q = (4.0 * bw_hz * t_s).max(2.0);
+    let d = (window_s / (2.0 * t_s)).max(1.0);
+    1.0 + (d - 1.0) * 2.0 / q
+}
 const NOISE_MIN: f32 = 1e-14;
 
 const DD_MS: f32 = 20.0;
@@ -91,17 +112,42 @@ const DB20_PER_LOG2: f32 = 6.020_6;
 const LOG2_10_OVER_40: f32 = 0.083_048_2;
 const LOG2_E: f32 = std::f32::consts::LOG2_E;
 
+/// How much delay the noise reduction may add, and what it buys with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NrMode {
+    /// The band cuts alone: no delay at all.
+    #[default]
+    Instant,
+    /// The same, with `LOOK_MS` of look-ahead: a band opens before the word does, so onsets
+    /// keep their first milliseconds.
+    Lookahead,
+    /// Short-time spectrum, `SPECTRAL_CLEAN_MS` frames: noise between the harmonics is cut.
+    Clean,
+    /// Short-time spectrum, `SPECTRAL_STUDIO_MS` frames: resolves a low voice's harmonics.
+    Studio,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DenoiseParams {
     pub amount: f32,
     pub sensitivity_db: f32,
+    pub mode: NrMode,
 }
 
 impl Default for DenoiseParams {
     fn default() -> Self {
-        Self { amount: 40.0, sensitivity_db: 12.0 }
+        Self { amount: 40.0, sensitivity_db: 12.0, mode: NrMode::Instant }
     }
 }
+
+/// Frames of the spectral modes (rounded up to a power of two: 512 and 1024 at 48 kHz).
+const SPECTRAL_CLEAN_MS: f32 = 10.0;
+const SPECTRAL_STUDIO_MS: f32 = 20.0;
+
+/// Look-ahead of `NrMode::Lookahead`, rounded up to whole control ticks.
+const LOOK_MS: f32 = 5.0;
+/// A mode switch changes the delay: fade out, switch, fade back in, each half this long.
+const MODE_FADE_MS: f32 = 5.0;
 
 /// Biquad coefficients for all bands, one array per coefficient.
 #[derive(Clone, Copy)]
@@ -352,6 +398,10 @@ struct Bands {
     /// The level envelope falls twice as fast as it rises, so a band closes soon after a word.
     fast_rc: [f32; NR_BANDS],
     slow_c: [f32; NR_BANDS],
+    floor_c: [f32; NR_BANDS],
+    /// Lifts a minimum of `floor` to where a minimum of `slow` would sit on steady noise, so the
+    /// faster envelope reaches the floor of a pause without biasing the estimate on steady noise.
+    floor_bias: [f32; NR_BANDS],
     punch_a: f32,
     punch_r: f32,
     base_c: f32,
@@ -359,6 +409,8 @@ struct Bands {
     punch: [f32; NR_BANDS],
     base: [f32; NR_BANDS],
     slow: [f32; NR_BANDS],
+    /// Envelope for the minimum search (`FLOOR_MAX_MS`).
+    floor: [f32; NR_BANDS],
     sub_min: [f32; NR_BANDS],
     hist_min: [f32; NR_BANDS],
     history: [[f32; NR_BANDS]; SUB_WINDOWS],
@@ -377,13 +429,19 @@ impl Bands {
         let mut fast_c = [0.0; NR_BANDS];
         let mut fast_rc = [0.0; NR_BANDS];
         let mut slow_c = [0.0; NR_BANDS];
+        let mut floor_c = [0.0; NR_BANDS];
+        let mut floor_bias = [1.0; NR_BANDS];
         for b in 0..NR_BANDS {
             // Narrow bands fluctuate more, so they average over longer windows.
             let bw = layout.bandwidth(b, sample_rate);
             let fast_ms = (4000.0 / bw).clamp(4.0, 80.0);
             fast_c[b] = one_pole_coef(fast_ms, sample_rate);
             fast_rc[b] = one_pole_coef(fast_ms * 0.5, sample_rate);
-            slow_c[b] = one_pole_coef((16000.0 / bw).clamp(20.0, 300.0), sample_rate);
+            let slow_ms = (16000.0 / bw).clamp(20.0, 300.0);
+            slow_c[b] = one_pole_coef(slow_ms, sample_rate);
+            let floor_ms = slow_ms.min(FLOOR_MAX_MS);
+            floor_c[b] = one_pole_coef(floor_ms, sample_rate);
+            floor_bias[b] = (min_bias(bw, floor_ms * 0.001) / min_bias(bw, slow_ms * 0.001)).powf(FLOOR_BIAS_POWER);
         }
         Bands {
             det: layout.detector,
@@ -392,6 +450,8 @@ impl Bands {
             fast_c,
             fast_rc,
             slow_c,
+            floor_c,
+            floor_bias,
             punch_a: one_pole_coef(PUNCH_ATTACK_MS, sample_rate),
             punch_r: one_pole_coef(PUNCH_RELEASE_MS, sample_rate),
             base_c: one_pole_coef(BASE_MS, sample_rate),
@@ -399,6 +459,7 @@ impl Bands {
             punch: [0.0; NR_BANDS],
             base: [0.0; NR_BANDS],
             slow: [0.0; NR_BANDS],
+            floor: [0.0; NR_BANDS],
             sub_min: [f32::INFINITY; NR_BANDS],
             hist_min: [f32::INFINITY; NR_BANDS],
             history: [[f32::INFINITY; NR_BANDS]; SUB_WINDOWS],
@@ -420,6 +481,7 @@ impl Bands {
         self.punch = [0.0; NR_BANDS];
         self.base = [0.0; NR_BANDS];
         self.slow = [0.0; NR_BANDS];
+        self.floor = [0.0; NR_BANDS];
         self.sub_min = [f32::INFINITY; NR_BANDS];
         self.hist_min = [f32::INFINITY; NR_BANDS];
         self.history = [[f32::INFINITY; NR_BANDS]; SUB_WINDOWS];
@@ -474,6 +536,24 @@ pub struct Denoise {
     neural_used: bool,
     /// Ring position of the last onset; the network's gains count only once they cover it.
     onset_pos: u32,
+    /// The mode in use, and one waiting for the fade-out to finish.
+    mode: NrMode,
+    pending: Option<NrMode>,
+    fade: f32,
+    fade_step: f32,
+    /// Look-ahead: control ticks of it (0 unless `Lookahead`), the targets of the last ticks,
+    /// and the audio delayed by as many samples.
+    look_ticks: usize,
+    look_ring: Vec<[f32; NR_BANDS]>,
+    look_pos: usize,
+    look_delay: Vec<f32>,
+    delay_pos: usize,
+    clean: Spectral,
+    studio: Spectral,
+}
+
+fn spectral_size(ms: f32, sample_rate: f32) -> usize {
+    ((ms * 0.001 * sample_rate).round() as usize).next_power_of_two()
 }
 
 impl Denoise {
@@ -503,6 +583,17 @@ impl Denoise {
             neural_on: false,
             neural_used: false,
             onset_pos: 0,
+            mode: NrMode::Instant,
+            pending: None,
+            fade: 1.0,
+            fade_step: 1.0,
+            look_ticks: 0,
+            look_ring: Vec::new(),
+            look_pos: 0,
+            look_delay: Vec::new(),
+            delay_pos: 0,
+            clean: Spectral::new(sample_rate, spectral_size(SPECTRAL_CLEAN_MS, sample_rate)),
+            studio: Spectral::new(sample_rate, spectral_size(SPECTRAL_STUDIO_MS, sample_rate)),
         };
         d.set_sample_rate(sample_rate);
         d.set_params(&params);
@@ -511,13 +602,23 @@ impl Denoise {
 
     /// Cut per meter band (pairs of internal bands), dB ≥ 0.
     pub fn band_reduction_db(&self) -> [f32; BANDS] {
-        let g = &self.bands.out_db;
+        let g = self.band_db();
         std::array::from_fn(|i| -0.5 * (g[2 * i] + g[2 * i + 1]))
     }
 
     /// Cut per internal band, dB ≥ 0.
     pub fn band_reduction_db_full(&self) -> [f32; NR_BANDS] {
-        std::array::from_fn(|i| -self.bands.out_db[i])
+        let g = self.band_db();
+        std::array::from_fn(|i| -g[i])
+    }
+
+    /// Gain per internal band (dB ≤ 0) of the mode in use.
+    fn band_db(&self) -> &[f32; NR_BANDS] {
+        match self.mode {
+            NrMode::Instant | NrMode::Lookahead => &self.bands.out_db,
+            NrMode::Clean => self.clean.band_db(),
+            NrMode::Studio => self.studio.band_db(),
+        }
     }
 
     /// How much the neural hint may deepen the cut, 0–100 %. 0 (the default) keeps the
@@ -553,7 +654,7 @@ impl Denoise {
         let r = self.rates;
         let b = &mut self.bands;
 
-        for v in b.fast.iter_mut().chain(b.slow.iter_mut()).chain(b.punch.iter_mut()).chain(b.base.iter_mut()) {
+        for v in b.fast.iter_mut().chain(b.slow.iter_mut()).chain(b.floor.iter_mut()).chain(b.punch.iter_mut()).chain(b.base.iter_mut()) {
             *v = flush(*v);
         }
         for v in b.dz1.iter_mut().chain(b.dz2.iter_mut()) {
@@ -589,7 +690,7 @@ impl Denoise {
             for i in 0..NR_BANDS {
                 let s = b.slow[i];
                 let f = b.fast[i];
-                b.sub_min[i] = b.sub_min[i].min(s);
+                b.sub_min[i] = b.sub_min[i].min(b.floor[i] * b.floor_bias[i]);
                 let smin = b.sub_min[i].min(b.hist_min[i]);
 
                 // MCRA: speech presence from the ratio to the window minimum.
@@ -650,6 +751,19 @@ impl Denoise {
                 let lo = if i > 0 { t[i - 1] } else { f32::NEG_INFINITY };
                 let hi = if i + 1 < NR_BANDS { t[i + 1] } else { f32::NEG_INFINITY };
                 b.target[i] = t[i].max(lo.max(hi) - SPREAD_DB);
+            }
+            // Look-ahead: the analysis runs `look_ticks` ahead of the audio. A band opens as soon
+            // as any target over that span opens it and closes only when the present one does.
+            // The price: a click is no longer cut in its first millisecond, before the detector
+            // saw it, so keyboard clicks come through 6–13 dB louder than with no delay.
+            if self.look_ticks > 0 {
+                self.look_ring[self.look_pos] = b.target;
+                self.look_pos = (self.look_pos + 1) % self.look_ticks;
+                for t in &self.look_ring[..self.look_ticks] {
+                    for i in 0..NR_BANDS {
+                        b.target[i] = b.target[i].max(t[i]);
+                    }
+                }
             }
             if onset && self.neural_on {
                 // The network has not heard this yet: drop its extra cut at once.
@@ -736,6 +850,12 @@ impl Module for Denoise {
             nn_lag: (NN_MAX_LAG_MS * 0.001 * sample_rate) as u32,
         };
         self.sub_len = ((SUB_WINDOW_MS * 0.001 * rate) as usize).max(1);
+        let look = ((LOOK_MS * 0.001 * rate).ceil() as usize).max(1);
+        self.look_ring = vec![[0.0; NR_BANDS]; look];
+        self.look_delay = vec![0.0; look * CTRL];
+        self.fade_step = 1.0 / (MODE_FADE_MS * 0.001 * sample_rate).max(1.0);
+        self.clean = Spectral::new(sample_rate, spectral_size(SPECTRAL_CLEAN_MS, sample_rate));
+        self.studio = Spectral::new(sample_rate, spectral_size(SPECTRAL_STUDIO_MS, sample_rate));
         self.warmup_len = ((WARMUP_MS * 0.001 * rate) as usize).max(1);
         self.update_neural_enable();
         self.reset();
@@ -745,7 +865,10 @@ impl Module for Denoise {
         self.params = DenoiseParams {
             amount: clamp_or(p.amount, 0.0, 100.0, 0.0),
             sensitivity_db: clamp_or(p.sensitivity_db, 3.0, 24.0, 12.0),
+            mode: p.mode,
         };
+        // A new delay is switched in silence: the fade-out runs in the old mode first.
+        self.pending = if p.mode != self.mode { Some(p.mode) } else { None };
         self.amount.set_target(self.params.amount);
         // Sensitivity is the SNR at which a band is fully open, as before; 12 dB = plain Wiener.
         self.inv_mu = fast_exp2(-(self.params.sensitivity_db - 12.0) / 20.0 * std::f32::consts::LOG2_10);
@@ -764,6 +887,11 @@ impl Module for Denoise {
         self.history_pos = 0;
         self.rotations = 0;
         self.warmup = self.warmup_len;
+        if let Some(m) = self.pending.take() {
+            self.mode = m;
+        }
+        self.fade = 1.0;
+        self.apply_mode();
         self.active = false;
         self.reduction_db = 0.0;
         self.neural_used = false;
@@ -773,7 +901,95 @@ impl Module for Denoise {
         }
     }
 
+    fn latency_samples(&self) -> usize {
+        self.mode_latency(self.mode)
+    }
+
     fn process(&mut self, buf: &mut [f32]) {
+        if self.pending.is_none() && self.fade == 1.0 {
+            self.process_mode(buf);
+            return;
+        }
+        // Fade out in the old mode, switch at silence, fade back in.
+        let mut i = 0;
+        while i < buf.len() {
+            let n = (buf.len() - i).min(64);
+            let seg = &mut buf[i..i + n];
+            self.process_mode(seg);
+            for x in seg.iter_mut() {
+                self.fade = if self.pending.is_some() { (self.fade - self.fade_step).max(0.0) } else { (self.fade + self.fade_step).min(1.0) };
+                *x *= self.fade;
+            }
+            if self.fade == 0.0 {
+                if let Some(m) = self.pending.take() {
+                    self.mode = m;
+                    self.apply_mode();
+                }
+            }
+            i += n;
+        }
+    }
+
+    fn gain_reduction_db(&self) -> f32 {
+        self.reduction_db
+    }
+}
+
+impl Denoise {
+    fn mode_latency(&self, mode: NrMode) -> usize {
+        match mode {
+            NrMode::Instant => 0,
+            NrMode::Lookahead => self.look_delay.len(),
+            NrMode::Clean => self.clean.latency(),
+            NrMode::Studio => self.studio.latency(),
+        }
+    }
+
+    /// Takes the mode in `self.mode` into use, with its delay lines cleared.
+    fn apply_mode(&mut self) {
+        self.look_ticks = if self.mode == NrMode::Lookahead { self.look_ring.len() } else { 0 };
+        self.look_ring.iter_mut().for_each(|t| *t = [0.0; NR_BANDS]);
+        self.look_pos = 0;
+        self.look_delay.iter_mut().for_each(|v| *v = 0.0);
+        self.delay_pos = 0;
+        match self.mode {
+            NrMode::Clean => self.clean.reset(),
+            NrMode::Studio => self.studio.reset(),
+            _ => {}
+        }
+    }
+
+    fn process_mode(&mut self, buf: &mut [f32]) {
+        if matches!(self.mode, NrMode::Clean | NrMode::Studio) {
+            self.process_spectral(buf);
+            return;
+        }
+        self.process_bank(buf);
+    }
+
+    fn process_spectral(&mut self, buf: &mut [f32]) {
+        let mut nn = [0.0f32; NR_BANDS];
+        let mut use_nn = false;
+        if self.neural_on {
+            self.neural.push(buf);
+            self.neural.poll();
+            if let Some((gains, _)) = self.neural.fresh_gains(self.rates.nn_stale, self.rates.nn_lag) {
+                let w = self.ai * 0.01;
+                for i in 0..NR_BANDS {
+                    nn[i] = (gains[i] + NN_DEAD_DB).min(0.0) * w;
+                }
+                use_nn = true;
+            }
+        }
+        self.neural_used = use_nn;
+        let floor_db = -self.params.amount * 0.01 * MAX_REDUCTION_DB;
+        let nn = if use_nn { Some(&nn) } else { None };
+        let s = if self.mode == NrMode::Clean { &mut self.clean } else { &mut self.studio };
+        s.process(buf, floor_db, self.inv_mu, nn);
+        self.reduction_db = s.reduction_db();
+    }
+
+    fn process_bank(&mut self, buf: &mut [f32]) {
         let mut i = 0;
         while i < buf.len() {
             let n = self.ctrl_left.min(buf.len() - i);
@@ -782,6 +998,7 @@ impl Module for Denoise {
                 self.neural.push(chunk);
             }
             let active = self.active;
+            let look = self.look_ticks * CTRL;
             let b = &mut self.bands;
             let c = &mut self.cuts;
             for x in chunk.iter_mut() {
@@ -797,9 +1014,20 @@ impl Module for Denoise {
                     b.punch[k] += (p - b.punch[k]) * cp;
                     b.base[k] += (p - b.base[k]) * b.base_c;
                     b.slow[k] += (p - b.slow[k]) * b.slow_c[k];
+                    b.floor[k] += (p - b.floor[k]) * b.floor_c[k];
                 }
+                let audio = if look > 0 {
+                    let d = &mut self.look_delay;
+                    let out = d[self.delay_pos];
+                    d[self.delay_pos] = input;
+                    self.delay_pos = if self.delay_pos + 1 == look { 0 } else { self.delay_pos + 1 };
+                    out
+                } else {
+                    input
+                };
+                *x = audio;
                 if active {
-                    let mut y = input;
+                    let mut y = audio;
                     for k in 0..NR_BANDS {
                         let out = c.coefs.b0[k] * y + c.z1[k];
                         c.z1[k] = c.coefs.b1[k] * y - c.coefs.a1[k] * out + c.z2[k];
@@ -816,10 +1044,6 @@ impl Module for Denoise {
                 self.control();
             }
         }
-    }
-
-    fn gain_reduction_db(&self) -> f32 {
-        self.reduction_db
     }
 }
 
@@ -886,7 +1110,7 @@ mod tests {
     #[cfg_attr(debug_assertions, ignore)]
     fn neural_falls_back_when_the_worker_stalls() {
         let mut d = Denoise::new(48_000.0);
-        d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+        d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
         d.set_ai_amount(100.0);
         d.reset();
         let mut x = noise(3 * 48_000, 0.02, 5);
@@ -907,7 +1131,7 @@ mod tests {
         let x = noise(48_000, 0.02, 9);
         let render = |sr: f32, ai: f32| {
             let mut d = Denoise::new(sr);
-            d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+            d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
             d.set_ai_amount(ai);
             d.reset();
             let mut y = x.clone();

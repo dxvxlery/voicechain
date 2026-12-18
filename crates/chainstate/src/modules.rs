@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use voicechain_dsp::{default_crossovers, Lookahead, MicModel, Room, DEFAULT_RES_FREQS, MB_MAX_BANDS, MB_MIN_BANDS, RES_BANDS};
+use voicechain_dsp::{default_crossovers, DynEqParams, Lookahead, MicModel, Room, DEFAULT_RES_FREQS, DYNEQ_BANDS, MATCH_BANDS, MATCH_MAX_DB, MB_MAX_BANDS, MB_MIN_BANDS, RES_BANDS};
 
 /// One module of the chain as the user sees it.
 pub trait ModuleState: Serialize + DeserializeOwned + Default + Clone {
@@ -25,6 +25,8 @@ pub const MB_BAND_RANGES: [Range; 5] =
     [("thr", -60.0, 0.0), ("ratio", 1.0, 20.0), ("att", 0.1, 200.0), ("rel", 10.0, 2000.0), ("makeup", -12.0, 24.0)];
 pub const RES_BAND_RANGES: [Range; 2] = [("f", 40.0, 18000.0), ("q", 1.0, 20.0)];
 pub const MB_XO_RANGE: (f32, f32) = (30.0, 16000.0);
+pub const DEQ_BAND_RANGES: [Range; 6] =
+    [("f", 40.0, 16000.0), ("q", 0.3, 8.0), ("thr", -70.0, 0.0), ("range", -18.0, 12.0), ("att", 0.5, 200.0), ("rel", 10.0, 2000.0)];
 
 fn clamp_to(v: f32, r: Range) -> f32 {
     v.clamp(r.1, r.2)
@@ -62,7 +64,7 @@ macro_rules! has_enabled {
     )*};
 }
 
-has_enabled!(Gate, Nr, Hpf, Deess, Eq, Mb, Comp, Sat, Lim, BreathState, Lev, Res, Exc, MicState, NyState);
+has_enabled!(Gate, Nr, Hpf, Deess, Eq, Mb, Comp, Sat, Lim, BreathState, Lev, Res, Exc, MicState, NyState, ClarState, ChestState, DeqState, RefEqState, MSatState);
 
 /// The `set` body as a key table: `"key" => field in lo..hi`, plus free-form arms.
 macro_rules! module {
@@ -125,6 +127,17 @@ impl Gate {
     }
 }
 
+/// Delay the denoiser may add: none, 5 ms of look-ahead, or a short-time spectrum (~11/~21 ms).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NrKind {
+    #[default]
+    Instant,
+    Fast,
+    Clean,
+    Studio,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Nr {
@@ -135,11 +148,12 @@ pub struct Nr {
     pub post: bool,
     /// How much deeper the neural hint may cut, %. 0: the classic denoiser alone.
     pub ai: f32,
+    pub mode: NrKind,
 }
 
 impl Default for Nr {
     fn default() -> Self {
-        Self { enabled: true, amt: 40.0, sens: 50.0, post: false, ai: 0.0 }
+        Self { enabled: true, amt: 40.0, sens: 50.0, post: false, ai: 0.0, mode: NrKind::Instant }
     }
 }
 
@@ -607,12 +621,13 @@ macro_rules! no_extra {
     )*};
 }
 
-no_extra!(Comp, BreathState, Lev, NyState);
+no_extra!(Comp, BreathState, Lev, NyState, ClarState, ChestState);
 
 impl Nr {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
         match key {
             "post" => self.post = v.as_bool().ok_or_else(|| format!("{w}: true или false"))?,
+            "mode" => self.mode = parse(v, || format!("{w}: instant, fast, clean или studio"))?,
             _ => return Err(unknown(w)),
         }
         Ok(())
@@ -778,6 +793,210 @@ impl MicState {
                 Room::from_id(id).ok_or_else(|| format!("{w}: neutral, small или large"))?;
                 self.room = id.to_string();
             }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+/// Consonant clarity («Чёткость согласных»): lifts the onsets of consonants in a band around `focus`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClarState {
+    pub enabled: bool,
+    /// %: 100 lifts an onset by up to 8 dB.
+    pub amt: f32,
+    pub focus: f32,
+}
+
+impl Default for ClarState {
+    fn default() -> Self {
+        Self { enabled: false, amt: 40.0, focus: 3500.0 }
+    }
+}
+
+module!(ClarState { "amt" => amt in 0.0 .. 100.0, "focus" => focus in 2000.0 .. 8000.0 });
+
+/// Psychoacoustic bass («Грудь»): harmonics of the low notes instead of a bass boost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChestState {
+    pub enabled: bool,
+    pub amt: f32,
+    /// Upper edge of the band whose notes get harmonics, Hz.
+    pub freq: f32,
+    /// %: 100 turns the real lows below `freq` down by 6 dB.
+    pub tight: f32,
+}
+
+impl Default for ChestState {
+    fn default() -> Self {
+        Self { enabled: false, amt: 40.0, freq: 120.0, tight: 0.0 }
+    }
+}
+
+module!(ChestState { "amt" => amt in 0.0 .. 100.0, "freq" => freq in 60.0 .. 250.0, "tight" => tight in 0.0 .. 100.0 });
+
+/// One band of the dynamic EQ. `range` below 0 cuts when the band is above `thr`, above 0 lifts
+/// when it is below.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeqBandState {
+    pub on: bool,
+    pub f: f32,
+    pub q: f32,
+    pub thr: f32,
+    pub range: f32,
+    pub att: f32,
+    pub rel: f32,
+}
+
+impl Default for DeqBandState {
+    fn default() -> Self {
+        Self { on: false, f: 1000.0, q: 1.0, thr: -30.0, range: 0.0, att: 10.0, rel: 150.0 }
+    }
+}
+
+impl DeqBandState {
+    fn clamped(self) -> Result<Self, String> {
+        let nums = [self.f, self.q, self.thr, self.range, self.att, self.rel];
+        if !nums.iter().all(|x| x.is_finite()) {
+            return Err("Полоса динамического EQ: ожидаются числа".into());
+        }
+        let [f, q, thr, range, att, rel] = DEQ_BAND_RANGES;
+        Ok(Self {
+            on: self.on,
+            f: clamp_to(self.f, f),
+            q: clamp_to(self.q, q),
+            thr: clamp_to(self.thr, thr),
+            range: clamp_to(self.range, range),
+            att: clamp_to(self.att, att),
+            rel: clamp_to(self.rel, rel),
+        })
+    }
+}
+
+/// Dynamic EQ («Динамический EQ»): bands that act only above or below their threshold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeqState {
+    pub enabled: bool,
+    pub bands: [DeqBandState; DYNEQ_BANDS],
+}
+
+impl Default for DeqState {
+    fn default() -> Self {
+        let d = DynEqParams::default();
+        Self {
+            enabled: false,
+            bands: std::array::from_fn(|i| {
+                let b = d.bands[i];
+                DeqBandState { on: b.on, f: b.freq_hz, q: b.q, thr: b.thr_db, range: b.range_db, att: b.att_ms, rel: b.rel_ms }
+            }),
+        }
+    }
+}
+
+module!(DeqState {});
+
+impl DeqState {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "bands" => {
+                let bands: Vec<DeqBandState> = parse(v, || format!("{w}: ожидается список полос {{on, f, q, thr, range, att, rel}}"))?;
+                if bands.is_empty() || bands.len() > DYNEQ_BANDS {
+                    return Err(format!("{w}: от 1 до {DYNEQ_BANDS} полос"));
+                }
+                let clamped = bands.into_iter().map(DeqBandState::clamped).collect::<Result<Vec<_>, _>>()?;
+                for (slot, b) in self.bands.iter_mut().zip(clamped) {
+                    *slot = b;
+                }
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+/// EQ from a reference recording («EQ как у образца»): the curve comes from the analysis of a
+/// WAV against the user's own voice profile; the user only sets how much of it to apply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefEqState {
+    pub enabled: bool,
+    /// % of the curve, in dB.
+    pub amt: f32,
+    /// dB per third-octave band, from `voicechain_dsp::match_centres()`.
+    pub gains: [f32; MATCH_BANDS],
+    /// File name of the reference the curve was made from (shown in the UI only).
+    pub name: String,
+}
+
+impl Default for RefEqState {
+    fn default() -> Self {
+        Self { enabled: false, amt: 100.0, gains: [0.0; MATCH_BANDS], name: String::new() }
+    }
+}
+
+module!(RefEqState { "amt" => amt in 0.0 .. 100.0 });
+
+impl RefEqState {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "gains" => {
+                let gains: Vec<f32> = parse(v, || format!("{w}: ожидается {MATCH_BANDS} чисел в дБ"))?;
+                if gains.len() != MATCH_BANDS || !gains.iter().all(|g| g.is_finite()) {
+                    return Err(format!("{w}: ожидается {MATCH_BANDS} чисел в дБ"));
+                }
+                for (slot, g) in self.gains.iter_mut().zip(gains) {
+                    *slot = g.clamp(-MATCH_MAX_DB, MATCH_MAX_DB);
+                }
+            }
+            "name" => {
+                let name: String = parse(v, || format!("{w}: ожидается строка"))?;
+                self.name = name.chars().take(120).collect();
+            }
+            _ => return Err(unknown(w)),
+        }
+        Ok(())
+    }
+}
+
+/// Multiband saturation («Многополосная сатурация»): its own drive for the lows, mids and highs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MSatState {
+    pub enabled: bool,
+    pub mode: SatKind,
+    /// Low/mid crossover, Hz.
+    pub lo: f32,
+    /// Mid/high crossover, Hz (the DSP keeps it at least an octave above `lo`).
+    pub hi: f32,
+    pub dlo: f32,
+    pub dmid: f32,
+    pub dhi: f32,
+    pub mix: f32,
+}
+
+impl Default for MSatState {
+    fn default() -> Self {
+        Self { enabled: false, mode: SatKind::Tape, lo: 300.0, hi: 4000.0, dlo: 40.0, dmid: 20.0, dhi: 15.0, mix: 100.0 }
+    }
+}
+
+module!(MSatState {
+    "lo" => lo in 100.0 .. 1000.0,
+    "hi" => hi in 1500.0 .. 8000.0,
+    "dlo" => dlo in 0.0 .. 100.0,
+    "dmid" => dmid in 0.0 .. 100.0,
+    "dhi" => dhi in 0.0 .. 100.0,
+    "mix" => mix in 0.0 .. 100.0,
+});
+
+impl MSatState {
+    fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
+        match key {
+            "mode" => self.mode = parse(v, || format!("{w}: tape, tube или hard"))?,
             _ => return Err(unknown(w)),
         }
         Ok(())

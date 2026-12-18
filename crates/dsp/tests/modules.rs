@@ -422,13 +422,13 @@ fn exciter_modes_differ_in_harmonics() {
 // ---------- in the chain ----------
 
 #[test]
-fn chain_has_fifteen_stages_in_enum_order() {
-    assert_eq!(STAGES, 15);
+fn chain_stages_are_in_enum_order() {
+    assert_eq!(STAGES, Stage::ALL.len());
     for (i, s) in Stage::ALL.iter().enumerate() {
         assert_eq!(*s as usize, i);
     }
     let p = ChainParams::default();
-    for s in [Stage::Breath, Stage::Leveler, Stage::Resonance, Stage::Exciter, Stage::Multiband, Stage::Mic, Stage::Parallel] {
+    for s in [Stage::Breath, Stage::Leveler, Stage::Resonance, Stage::Exciter, Stage::Multiband, Stage::Mic, Stage::Parallel, Stage::Clarity, Stage::Chest, Stage::DynEq, Stage::Match, Stage::MultiSat] {
         assert!(p.bypass[s as usize], "{s:?} should start bypassed");
     }
 }

@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$out = Join-Path (Split-Path -Parent $PSScriptRoot) "app\src-tauri\icons"
+$out = Join-Path (Split-Path -Parent $PSScriptRoot) "app\desktop\icons"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 Add-Type -TypeDefinition @"

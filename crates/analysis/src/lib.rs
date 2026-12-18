@@ -4,12 +4,14 @@ mod loudness;
 mod pitch;
 pub mod plan;
 pub mod profile;
+pub mod reference;
 mod spectrum;
 
 pub use live_res::{LivePeak, LiveResonances};
 pub use loudness::LoudnessMeter;
 pub use plan::{plan, Accents, Fixes, Goals, Usage, VoicePlan};
 pub use profile::{CaptureStatus, VoiceProfile, VoiceProfiler, VoiceType};
+pub use reference::{decode_wav, match_centres, match_curve, reference_profile, MatchCurve, MATCH_BANDS, MATCH_LIMIT_DB};
 pub use spectrum::SpectrumAnalyzer;
 
 pub(crate) const FLOOR_DB: f32 = -120.0;

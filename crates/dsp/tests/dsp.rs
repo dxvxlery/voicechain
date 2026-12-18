@@ -174,7 +174,7 @@ fn limiter_lookahead_reports_its_latency() {
 #[test]
 fn denoise_reduces_stationary_noise() {
     let mut d = Denoise::new(SR);
-    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
     d.reset();
     let x = noise(5 * SEC, 0.01, 7);
     let mut y = x.clone();
@@ -188,7 +188,7 @@ fn denoise_reduces_stationary_noise() {
 #[test]
 fn denoise_keeps_a_tone_above_the_noise() {
     let mut d = Denoise::new(SR);
-    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
     d.reset();
     let n = 4 * SEC;
     let mut x = noise(n, 0.01, 3);
@@ -203,10 +203,61 @@ fn denoise_keeps_a_tone_above_the_noise() {
     assert!(change.abs() < 1.5, "tone changed by {change} dB");
 }
 
+const NR_MODES: [NrMode; 4] = [NrMode::Instant, NrMode::Lookahead, NrMode::Clean, NrMode::Studio];
+
+/// At amount 0 every mode passes the input through, only delayed by what it reports.
+#[test]
+fn denoise_modes_pass_through_at_zero_amount_with_their_latency() {
+    for mode in NR_MODES {
+        let mut d = Denoise::new(SR);
+        d.set_params(&DenoiseParams { amount: 0.0, sensitivity_db: 12.0, mode });
+        d.reset();
+        let lat = d.latency_samples();
+        let x = noise(SEC, 0.3, 11);
+        let mut y = x.clone();
+        run(&mut d, &mut y);
+        let err: Vec<f32> = (lat..x.len()).map(|i| y[i] - x[i - lat]).collect();
+        let err_db = db(rms(&err) / rms(&x));
+        eprintln!("{mode:?}: latency {lat} samples ({:.1} ms), error {err_db:.1} dB", lat as f32 / SR * 1000.0);
+        assert!(lat as f32 <= 0.025 * SR, "{mode:?}: latency {lat}");
+        assert!(err_db < -80.0, "{mode:?}: does not pass through ({err_db:.1} dB)");
+    }
+}
+
+/// Switching modes while running never clicks: the delay changes in a short fade through silence.
+#[test]
+fn denoise_mode_switch_is_click_free() {
+    let mut d = Denoise::new(SR);
+    d.set_params(&DenoiseParams { amount: 80.0, sensitivity_db: 12.0, mode: NrMode::Instant });
+    d.reset();
+    let n = 5 * SEC;
+    let mut x = noise(n, 0.01, 5);
+    let tone = sine(200.0, 0.3, n);
+    for i in 0..n {
+        x[i] += tone[i];
+    }
+    let mut worst = 0.0f32;
+    let mut prev = 0.0f32;
+    for (k, block) in x.chunks_mut(256).enumerate() {
+        if k % 90 == 89 {
+            let mode = NR_MODES[(k / 90 + 1) % NR_MODES.len()];
+            d.set_params(&DenoiseParams { amount: 80.0, sensitivity_db: 12.0, mode });
+        }
+        d.process(block);
+        for &v in block.iter() {
+            assert!(v.is_finite());
+            worst = worst.max((v - prev).abs());
+            prev = v;
+        }
+    }
+    eprintln!("mode switches: largest step between samples {worst:.4}");
+    assert!(worst < 0.1, "a switch clicks: step {worst}");
+}
+
 #[test]
 fn denoise_is_bit_exact_at_zero_amount() {
     let mut d = Denoise::new(SR);
-    d.set_params(&DenoiseParams { amount: 0.0, sensitivity_db: 12.0 });
+    d.set_params(&DenoiseParams { amount: 0.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
     d.reset();
     let x = noise(2 * SEC, 0.05, 9);
     let mut y = x.clone();

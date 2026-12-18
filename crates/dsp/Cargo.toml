@@ -9,3 +9,4 @@ workspace = true
 
 [dependencies]
 nnnoiseless = { version = "0.5", default-features = false }
+realfft = "3.5"

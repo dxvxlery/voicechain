@@ -5,7 +5,7 @@ use crate::oversample::oversampled_module;
 use crate::Module;
 
 const MAX_DRIVE_DB: f32 = 24.0;
-const TUBE_BIAS: f64 = 0.25;
+pub(crate) const TUBE_BIAS: f64 = 0.25;
 const TILT_HZ: f32 = 1500.0;
 const TILT_DB: f32 = 6.0;
 const DC_HZ: f64 = 10.0;
@@ -43,7 +43,7 @@ fn ln_cosh(x: f64) -> f64 {
 }
 
 #[inline]
-fn shape(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
+pub(crate) fn shape(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
     match mode {
         SatMode::Tape => x.tanh(),
         SatMode::Tube => (x + TUBE_BIAS).tanh() - tube_offset,
@@ -52,7 +52,7 @@ fn shape(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
 }
 
 #[inline]
-fn antiderivative(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
+pub(crate) fn antiderivative(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
     match mode {
         SatMode::Tape => ln_cosh(x),
         SatMode::Tube => ln_cosh(x + TUBE_BIAS) - x * tube_offset,
@@ -68,7 +68,7 @@ fn antiderivative(mode: SatMode, x: f64, tube_offset: f64) -> f64 {
 
 /// First-order antiderivative antialiasing: one step of `mode` from the previous input.
 #[inline]
-fn adaa(mode: SatMode, xs: f64, x_prev: f64, f_prev: &mut f64, tube_offset: f64) -> f64 {
+pub(crate) fn adaa(mode: SatMode, xs: f64, x_prev: f64, f_prev: &mut f64, tube_offset: f64) -> f64 {
     let fx = antiderivative(mode, xs, tube_offset);
     let dx = xs - x_prev;
     let shaped = if dx.abs() > ADAA_EPS {

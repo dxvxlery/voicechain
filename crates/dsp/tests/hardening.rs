@@ -68,8 +68,14 @@ fn hostile_params_never_poison_the_audio() {
         let out = run(Limiter::new(SR), LimiterParams { ceiling_db: bad, release_ms: bad, lookahead: Lookahead::OneMs });
         assert!(all_finite(&out), "limiter with {bad}");
 
-        let out = run(Denoise::new(SR), DenoiseParams { amount: bad, sensitivity_db: bad });
-        assert!(all_finite(&out), "denoise with {bad}");
+        for mode in [NrMode::Instant, NrMode::Lookahead, NrMode::Clean, NrMode::Studio] {
+            let mut d = Denoise::new(SR);
+            d.set_params(&DenoiseParams { amount: bad, sensitivity_db: bad, mode });
+            d.reset();
+            let mut buf = voice_like();
+            d.process(&mut buf);
+            assert!(all_finite(&buf), "denoise {mode:?} with {bad}");
+        }
 
         let band = EqBand { freq_hz: bad, gain_db: bad, q: bad };
         let out = run(Equalizer::new(SR), EqParams { bands: [band; 4], enabled: [true; 4], solo: None });
@@ -150,4 +156,12 @@ fn latency_follows_what_is_switched_on() {
     chain.set_params(&p);
     chain.process(&mut buf);
     assert_eq!(chain.latency_samples(), 336);
+    // The denoiser's studio mode adds its frame, and the chain can compensate all of it.
+    p.denoise.mode = NrMode::Studio;
+    p.denoise.amount = 50.0;
+    p.bypass[Stage::Denoise as usize] = false;
+    chain.set_params(&p);
+    chain.process(&mut buf);
+    chain.process(&mut buf);
+    assert_eq!(chain.latency_samples(), 336 + 1024, "studio denoise frame");
 }

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use voicechain_dsp::{
-    BreathParams, ChainParams, CompressorOptions, CompressorParams, DeEssDetect, DeEssShape, DeEsserParams, DenoiseParams, EqBand, EqParams, ExciterMode,
-    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterOptions, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel,
+    BreathParams, ChainParams, ChestParams, ClarityParams, CompressorOptions, CompressorParams, DeEssDetect, DeEssShape, DeEsserParams, DenoiseParams, DynBand, DynEqParams, MatchEqParams, MultiSatParams, EqBand, EqParams, ExciterMode,
+    ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterOptions, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel, NrMode,
     MultibandParams, ParallelParams, ResBand, ResonanceParams, Room, SatMode, SaturationParams, Slope, Stage,
     MB_MAX_BANDS, MB_MIN_BANDS, STAGES,
 };
@@ -163,12 +163,17 @@ registry! {
     breath: BreathState => Breath,
     lev: Lev => Leveler,
     res: Res => Resonance,
+    refeq: RefEqState => Match,
     deess: Deess => DeEsser,
     eq: Eq => Eq,
+    deq: DeqState => DynEq,
     comp: Comp => Compressor,
     mb: Mb => Multiband,
     ny: NyState => Parallel,
+    chest: ChestState => Chest,
+    clar: ClarState => Clarity,
     exc: Exc => Exciter,
+    msat: MSatState => MultiSat,
     sat: Sat => Saturation,
     lim: Lim => Limiter,
 }
@@ -228,7 +233,16 @@ impl ChainState {
                 auto_threshold: self.gate.auto,
                 auto_margin_db: self.gate.margin,
             },
-            denoise: DenoiseParams { amount: self.nr.amt, sensitivity_db: 3.0 + self.nr.sens / 100.0 * 21.0 },
+            denoise: DenoiseParams {
+                amount: self.nr.amt,
+                sensitivity_db: 3.0 + self.nr.sens / 100.0 * 21.0,
+                mode: match self.nr.mode {
+                    NrKind::Instant => NrMode::Instant,
+                    NrKind::Fast => NrMode::Lookahead,
+                    NrKind::Clean => NrMode::Clean,
+                    NrKind::Studio => NrMode::Studio,
+                },
+            },
             denoise_ai: self.nr.ai,
             high_pass: HighPassParams {
                 freq_hz: self.hpf.freq,
@@ -288,11 +302,7 @@ impl ChainState {
                 sidechain_hpf_hz: if self.comp.schpf < 20.0 { 0.0 } else { self.comp.schpf },
             },
             saturation: SaturationParams {
-                mode: match self.sat.mode {
-                    SatKind::Tape => SatMode::Tape,
-                    SatKind::Tube => SatMode::Tube,
-                    SatKind::Hard => SatMode::Hard,
-                },
+                mode: sat_mode(self.sat.mode),
                 drive: self.sat.drive,
                 tone: self.sat.tone / 100.0,
                 mix: self.sat.mix / 100.0,
@@ -336,9 +346,35 @@ impl ChainState {
                 proximity: self.mic.proximity,
             },
             parallel: ParallelParams { drive: self.ny.drive, blend: self.ny.blend, tone: self.ny.tone, speed: self.ny.speed },
+            clarity: ClarityParams { amount: self.clar.amt, focus_hz: self.clar.focus },
+            chest: ChestParams { amount: self.chest.amt, freq_hz: self.chest.freq, tighten: self.chest.tight },
+            dyn_eq: DynEqParams {
+                bands: std::array::from_fn(|i| {
+                    let s = &self.deq.bands[i];
+                    DynBand { on: s.on, freq_hz: s.f, q: s.q, thr_db: s.thr, range_db: s.range, att_ms: s.att, rel_ms: s.rel }
+                }),
+            },
+            match_eq: MatchEqParams { gains_db: self.refeq.gains, amount: self.refeq.amt },
+            multi_sat: MultiSatParams {
+                mode: sat_mode(self.msat.mode),
+                lo_xo_hz: self.msat.lo,
+                hi_xo_hz: self.msat.hi,
+                drive_lo: self.msat.dlo,
+                drive_mid: self.msat.dmid,
+                drive_hi: self.msat.dhi,
+                mix: self.msat.mix,
+            },
             tone_after_dynamics: self.post_tone,
             denoise_after_dynamics: self.nr.post,
             bypass: self.bypass(),
         }
+    }
+}
+
+fn sat_mode(k: SatKind) -> SatMode {
+    match k {
+        SatKind::Tape => SatMode::Tape,
+        SatKind::Tube => SatMode::Tube,
+        SatKind::Hard => SatMode::Hard,
     }
 }

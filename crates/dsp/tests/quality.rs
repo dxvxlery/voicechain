@@ -314,7 +314,7 @@ fn high_pass_slope_change_does_not_click() {
 #[test]
 fn denoise_does_not_learn_a_held_note_as_noise() {
     let mut d = Denoise::new(SR);
-    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
     d.reset();
     let n = 9 * SEC;
     let mut x = noise(n, 0.01, 3);
@@ -333,7 +333,7 @@ fn denoise_does_not_learn_a_held_note_as_noise() {
 #[test]
 fn denoise_residue_is_steady() {
     let mut d = Denoise::new(SR);
-    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0 });
+    d.set_params(&DenoiseParams { amount: 100.0, sensitivity_db: 12.0, ..DenoiseParams::default() });
     d.reset();
     let mut x = noise(6 * SEC, 0.01, 17);
     let mut frames: Vec<[f32; 16]> = Vec::new();

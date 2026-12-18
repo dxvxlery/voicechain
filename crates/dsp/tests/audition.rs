@@ -108,7 +108,7 @@ fn nr_params(post: bool) -> ChainParams {
     p.bypass = [true; STAGES];
     p.bypass[Stage::Denoise as usize] = false;
     p.bypass[Stage::Multiband as usize] = false;
-    p.denoise = DenoiseParams { amount: 80.0, sensitivity_db: 12.0 };
+    p.denoise = DenoiseParams { amount: 80.0, sensitivity_db: 12.0, ..DenoiseParams::default() };
     p.denoise_after_dynamics = post;
     p
 }

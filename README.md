@@ -8,23 +8,22 @@
 ## Требования
 
 - Windows 10 или новее (x64).
-- WebView2 Runtime (в Windows 11 уже есть; установщик скачает его при необходимости).
 - Виртуальный аудиокабель, например [VB-Cable](https://vb-audio.com/Cable/): VoiceChain пишет в его вход,
   программы слушают его выход как микрофон.
 - Необязательно: ASIO-драйвер звуковой карты — для минимальной задержки (иначе WASAPI).
 
 ## Сборка и запуск
 
-Нужны Rust (stable, MSVC) и Tauri CLI v2:
+Интерфейс нативный, на GPUI (без WebView). Сборка идёт в Docker-образе `voicechain-dev`
+(Linux, кросс-компиляция под `x86_64-pc-windows-gnu`):
 
 ```powershell
-cargo install tauri-cli --version "^2"
-cargo tauri dev      # запуск для разработки
-cargo tauri build    # установщик NSIS в target/release/bundle/nsis/
+docker build -t voicechain-dev -f docker/dev.Dockerfile docker
+docker run --rm --memory 6g -v "${PWD}:/work" -w /work -v voicechain-cargo:/usr/local/cargo/registry -v voicechain-target:/target -e CARGO_TARGET_DIR=/target -e GPUI_SHADERS_DIR=/work/tools/gpui-shaders voicechain-dev:latest cargo build --release -p voicechain-desktop --target x86_64-pc-windows-gnu -j 4
 ```
 
-Интерфейс — обычные HTML/JS из `app/ui` (`frontendDist: ../ui`), сборщик фронтенда не нужен.
-Без Tauri CLI приложение запускается и так: `cargo run -p voicechain-app`.
+Готовый `voicechain.exe` лежит в томе `voicechain-target` (`/target/x86_64-pc-windows-gnu/release/`).
+Шейдеры GPUI заранее скомпилированы в `tools/gpui-shaders` (пересборка: `tools/gpui-shaders/build.sh`).
 
 ## Крейты
 
@@ -33,7 +32,7 @@ cargo tauri build    # установщик NSIS в target/release/bundle/nsis/
 - `crates/chainstate` (`voicechain-chainstate`) — цепочка глазами пользователя: настройки в единицах UI, проверка, встроенные пресеты, перевод в параметры DSP. Без ввода-вывода, тестируется на любой ОС.
 - `crates/bridge` (`voicechain-bridge`) — lock-free кольцевой буфер и ресемплер, компенсирующий расхождение тактовых частот устройств.
 - `crates/engine` (`voicechain-engine`) — аудиодвижок Windows: захват и вывод через WASAPI и ASIO, управление и индикаторы.
-- `app/src-tauri` (`voicechain-app`) — приложение Tauri 2: команды для UI, настройки, пресеты, трей, автозапуск, горячие клавиши.
+- `app/desktop` (`voicechain-desktop`) — приложение: `core` (настройки, пресеты, звук, анализ для экрана), `system` (трей, автозапуск, горячие клавиши, единственный экземпляр), `ui` (окно на GPUI).
 
 ## Тесты
 

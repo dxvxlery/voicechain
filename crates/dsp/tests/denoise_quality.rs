@@ -10,7 +10,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use voicechain_dsp::util::{bandpass, Angle, Biquad};
-use voicechain_dsp::{Denoise, DenoiseParams, Module};
+use voicechain_dsp::{Denoise, DenoiseParams, Module, NrMode};
 
 const SR: f32 = 48_000.0;
 const SEC: usize = 48_000;
@@ -350,7 +350,7 @@ fn run<M: Module>(m: &mut M, x: &mut [f32]) {
 }
 
 fn params(amount: f32) -> DenoiseParams {
-    DenoiseParams { amount, sensitivity_db: 12.0 }
+    DenoiseParams { amount, sensitivity_db: 12.0, ..DenoiseParams::default() }
 }
 
 fn render<M: Module<Params = DenoiseParams>>(mut m: M, amount: f32, input: &[f32]) -> Vec<f32> {
@@ -375,6 +375,58 @@ fn ns_per_sample<M: Module<Params = DenoiseParams>>(mut m: M, input: &[f32]) -> 
         black_box(&y);
     }
     best * 1e9 / (10 * SEC) as f64
+}
+
+/// The denoiser in `mode`, its output moved back by the mode's delay so it lines up with the input.
+fn render_mode(mode: NrMode, amount: f32, input: &[f32]) -> (Vec<f32>, usize) {
+    let mut d = Denoise::new(SR);
+    d.set_params(&DenoiseParams { mode, ..params(amount) });
+    d.reset();
+    let mut y = input.to_vec();
+    run(&mut d, &mut y);
+    let lat = d.latency_samples();
+    let mut out = y[lat..].to_vec();
+    out.resize(input.len(), 0.0);
+    (out, lat)
+}
+
+/// Each mode against the zero-delay one on the same scene: what the delay buys.
+#[test]
+fn denoise_modes_against_instant() {
+    let s = scene();
+    let x = s.mix();
+    for amount in [60.0, 100.0] {
+        eprintln!("amount {amount}:");
+        let (y, _) = render_mode(NrMode::Instant, amount, &x);
+        let base = measure(&s, &x, &y);
+        print("0 ms", &base);
+        let (y, lat) = render_mode(NrMode::Lookahead, amount, &x);
+        let look = measure(&s, &x, &y);
+        print(&format!("{:.1} ms", lat as f32 / SR * 1000.0), &look);
+        // Look-ahead: the onsets keep their first 10 ms, nothing else gets worse.
+        assert!(look.onset_10ms_db > base.onset_10ms_db + 6.0, "look-ahead onsets {look:?}");
+        assert!(look.speech_loss_db < base.speech_loss_db + 0.2, "look-ahead speech {look:?}");
+        assert!(look.vowel_tail_loss_db < base.vowel_tail_loss_db + 0.3, "look-ahead tail {look:?}");
+        assert!(look.nr_pauses_db > base.nr_pauses_db - 1.0, "look-ahead pauses {look:?}");
+        assert!(look.flicker_excess_db < base.flicker_excess_db + 0.1, "look-ahead flicker {look:?}");
+        // Known price: clicks are no longer cut before the detector sees them.
+        assert!(look.nr_clicks_db > base.nr_clicks_db - 14.0, "look-ahead clicks {look:?}");
+        // Spectral modes: noise between the harmonics goes too, so speech keeps far more of itself.
+        for mode in [NrMode::Clean, NrMode::Studio] {
+            let (y, lat) = render_mode(mode, amount, &x);
+            let r = measure(&s, &x, &y);
+            print(&format!("{:.1} ms", lat as f32 / SR * 1000.0), &r);
+            assert!(r.speech_loss_db < base.speech_loss_db * 0.6, "{mode:?} speech {r:?}");
+            assert!(r.weak_speech_loss_db < base.weak_speech_loss_db, "{mode:?} weak speech {r:?}");
+            assert!(r.vowel_tail_loss_db < base.vowel_tail_loss_db, "{mode:?} tail {r:?}");
+            assert!(r.nr_pauses_db > base.nr_pauses_db, "{mode:?} pauses {r:?}");
+            assert!(r.onset_10ms_db > base.onset_10ms_db + 6.0, "{mode:?} onsets {r:?}");
+            assert!(r.flicker_excess_db < 0.3, "{mode:?} flicker {r:?}");
+            let fan = |r: &Report| r.nr_fan_db.iter().sum::<f64>();
+            assert!(fan(&r) > fan(&base) - 10.0, "{mode:?} fan step {r:?}");
+            assert!(r.nr_clicks_db > base.nr_clicks_db - 10.0, "{mode:?} clicks {r:?}");
+        }
+    }
 }
 
 #[test]
@@ -752,6 +804,7 @@ mod legacy {
             self.params = DenoiseParams {
                 amount: clamp_or(p.amount, 0.0, 100.0, 0.0),
                 sensitivity_db: clamp_or(p.sensitivity_db, 3.0, 24.0, 12.0),
+                ..DenoiseParams::default()
             };
             self.amount.set_target(self.params.amount);
         }

@@ -1,9 +1,14 @@
 use std::sync::Arc;
 
 use crate::breath::{Breath, BreathParams};
+use crate::chest::{Chest, ChestParams};
+use crate::clarity::{Clarity, ClarityParams};
 use crate::compressor::{Compressor, CompressorOptions, CompressorParams};
 use crate::deesser::{DeEsser, DeEsserParams};
 use crate::denoise::{Denoise, DenoiseParams};
+use crate::dyneq::{DynEq, DynEqParams};
+use crate::matcheq::{MatchEq, MatchEqParams};
+use crate::msat::{MultiSat, MultiSatParams};
 use crate::eq::{EqParams, Equalizer};
 use crate::exciter::{Exciter, ExciterParams};
 use crate::gate::{Gate, GateParams};
@@ -22,8 +27,9 @@ use crate::{Module, STAGES};
 const FADE_MS: f32 = 10.0;
 const GAIN_GLIDE_MS: f32 = 20.0;
 const SLOT_CHUNK: usize = 256;
-/// Covers the longest limiter look-ahead (7 ms).
-const MAX_COMPENSATION_MS: f32 = 8.0;
+/// Covers the longest module latency: the denoiser's studio mode (one 1024-sample frame, ~23 ms
+/// at 44.1 kHz) and the limiter's look-ahead (7 ms).
+const MAX_COMPENSATION_MS: f32 = 32.0;
 const INPUT_CLAMP: f32 = 16.0;
 /// Order switch: fade out, swap, fade back in — each half this long.
 const ORDER_FADE_MS: f32 = 5.0;
@@ -48,6 +54,11 @@ pub enum Stage {
     Exciter = 12,
     Mic = 13,
     Parallel = 14,
+    Clarity = 15,
+    Chest = 16,
+    DynEq = 17,
+    Match = 18,
+    MultiSat = 19,
 }
 
 impl Stage {
@@ -67,6 +78,11 @@ impl Stage {
         Stage::Exciter,
         Stage::Mic,
         Stage::Parallel,
+        Stage::Clarity,
+        Stage::Chest,
+        Stage::DynEq,
+        Stage::Match,
+        Stage::MultiSat,
     ];
 }
 
@@ -79,7 +95,8 @@ impl Stage {
 /// room noise the compression lifted in the pauses. The gate still runs early, so keep it
 /// off in this mode or the denoiser learns the gated floor.
 /// The multiband compressor, breath control, leveler, resonance suppressor and exciter
-/// as well as mic compensation and parallel compression are bypassed by default.
+/// as well as mic compensation, parallel compression, consonant clarity, chest, the dynamic EQ
+/// the reference match EQ and the multiband saturation are bypassed by default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainParams {
     pub input_gain_db: f32,
@@ -104,6 +121,12 @@ pub struct ChainParams {
     pub exciter: ExciterParams,
     pub mic: MicFixParams,
     pub parallel: ParallelParams,
+    pub clarity: ClarityParams,
+    pub chest: ChestParams,
+    pub dyn_eq: DynEqParams,
+    /// Curve from a reference recording (`analysis::match_curve`), applied before the EQ.
+    pub match_eq: MatchEqParams,
+    pub multi_sat: MultiSatParams,
     pub tone_after_dynamics: bool,
     pub denoise_after_dynamics: bool,
     pub bypass: [bool; STAGES],
@@ -112,7 +135,7 @@ pub struct ChainParams {
 impl Default for ChainParams {
     fn default() -> Self {
         let mut bypass = [false; STAGES];
-        for s in [Stage::Multiband, Stage::Breath, Stage::Leveler, Stage::Resonance, Stage::Exciter, Stage::Mic, Stage::Parallel] {
+        for s in [Stage::Multiband, Stage::Breath, Stage::Leveler, Stage::Resonance, Stage::Exciter, Stage::Mic, Stage::Parallel, Stage::Clarity, Stage::Chest, Stage::DynEq, Stage::Match, Stage::MultiSat] {
             bypass[s as usize] = true;
         }
         Self {
@@ -136,6 +159,11 @@ impl Default for ChainParams {
             exciter: ExciterParams::default(),
             mic: MicFixParams::default(),
             parallel: ParallelParams::default(),
+            clarity: ClarityParams::default(),
+            chest: ChestParams::default(),
+            dyn_eq: DynEqParams::default(),
+            match_eq: MatchEqParams::default(),
+            multi_sat: MultiSatParams::default(),
             tone_after_dynamics: false,
             denoise_after_dynamics: false,
             bypass,
@@ -431,6 +459,11 @@ slots! {
     exciter => Exciter,
     mic => Mic,
     parallel => Parallel,
+    clarity => Clarity,
+    chest => Chest,
+    dyn_eq => DynEq,
+    match_eq => Match,
+    multi_sat => MultiSat,
 }
 
 pub struct Chain {
@@ -453,6 +486,11 @@ pub struct Chain {
     pub exciter: Slot<Exciter>,
     pub mic: Slot<MicFix>,
     pub parallel: Slot<Parallel>,
+    pub clarity: Slot<Clarity>,
+    pub chest: Slot<Chest>,
+    pub dyn_eq: Slot<DynEq>,
+    pub match_eq: Slot<MatchEq>,
+    pub multi_sat: Slot<MultiSat>,
     meters: Arc<Meters>,
     /// The order in use: (tone after dynamics, denoise after dynamics).
     order_active: (bool, bool),
@@ -482,6 +520,11 @@ impl Chain {
             exciter: Slot::new(Exciter::new(sample_rate), sample_rate),
             mic: Slot::new(MicFix::new(sample_rate), sample_rate),
             parallel: Slot::new(Parallel::new(sample_rate), sample_rate),
+            clarity: Slot::new(Clarity::new(sample_rate), sample_rate),
+            chest: Slot::new(Chest::new(sample_rate), sample_rate),
+            dyn_eq: Slot::new(DynEq::new(sample_rate), sample_rate),
+            match_eq: Slot::new(MatchEq::new(sample_rate), sample_rate),
+            multi_sat: Slot::new(MultiSat::new(sample_rate), sample_rate),
             meters: Arc::new(Meters::default()),
             order_active: (false, false),
             order_gain: 1.0,
@@ -576,16 +619,23 @@ impl Chain {
         self.resonance.process(buf);
         if !post {
             self.de_esser.process(buf);
+            self.match_eq.process(buf);
             self.eq.process(buf);
+            self.dyn_eq.process(buf);
         }
         self.compressor.process(buf);
         self.multiband.process(buf);
         self.parallel.process(buf);
         if post {
+            self.match_eq.process(buf);
             self.eq.process(buf);
+            self.dyn_eq.process(buf);
             self.de_esser.process(buf);
         }
+        self.chest.process(buf);
+        self.clarity.process(buf);
         self.exciter.process(buf);
+        self.multi_sat.process(buf);
         if nr_post {
             self.denoise.process(buf);
         }

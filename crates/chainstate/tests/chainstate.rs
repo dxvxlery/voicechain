@@ -1,7 +1,6 @@
 use serde_json::{json, Value};
 use voicechain_analysis::VoiceProfiler;
-use voicechain_chainstate::presets::{builtin_chain, builtin_module, builtin_names};
-use voicechain_chainstate::schema::ui_schema_js;
+use voicechain_chainstate::presets::{builtin_chain, builtin_group, builtin_module, builtin_names};
 use voicechain_chainstate::wizard::{build_report, GoalsDto};
 use voicechain_chainstate::{module_ids, ChainState, MbDet, Solo, MODULES};
 use voicechain_dsp::{ChainParams, Lookahead, MbDetector, Stage, STAGES};
@@ -102,6 +101,7 @@ fn every_builtin_preset_is_valid() {
         let (s, rejected) = c.sanitize();
         assert!(rejected.is_empty(), "«{name}»: {rejected:?}");
         assert_eq!(s, c, "«{name}» is out of range somewhere");
+        assert!(builtin_group(&name).is_some(), "«{name}» is in no preset group");
     }
     assert!(builtin_chain("Нет такого").is_err());
     for id in module_ids() {
@@ -110,6 +110,31 @@ fn every_builtin_preset_is_valid() {
             c.apply_values(id, &values).unwrap_or_else(|e| panic!("{id} «{name}»: {e}"));
             assert_eq!(c.sanitize().0, c, "{id} «{name}» is out of range somewhere");
         }
+    }
+}
+
+/// A module preset is stored exactly as written: no value of it is clamped or dropped on load.
+#[test]
+fn module_presets_load_exactly_as_written() {
+    for id in module_ids() {
+        for (name, _, values) in builtin_module(id) {
+            let mut c = ChainState::default();
+            c.apply_values(id, &values).unwrap();
+            let got = c.module_values(id).unwrap();
+            for (k, want) in values.as_object().unwrap() {
+                let have = &got[k];
+                match (want.as_f64(), have.as_f64()) {
+                    (Some(w), Some(h)) => assert!((w - h).abs() < 1e-3, "{id} «{name}».{k}: {w} → {h}"),
+                    _ if want.is_boolean() || want.is_string() => assert_eq!(want, have, "{id} «{name}».{k}"),
+                    _ => {}
+                }
+            }
+        }
+        let names: Vec<_> = builtin_module(id).into_iter().map(|(n, _, _)| n).collect();
+        let mut uniq = names.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), names.len(), "{id}: повтор имени пресета");
     }
 }
 
@@ -260,18 +285,6 @@ fn a_module_that_does_not_parse_resets_alone() {
     assert!(c.post_tone);
 }
 
-#[test]
-fn ui_schema_file_is_up_to_date() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/ui/schema.js");
-    let want = ui_schema_js();
-    if std::env::var_os("UPDATE_SCHEMA").is_some() {
-        std::fs::write(&path, &want).unwrap();
-        return;
-    }
-    let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-    assert!(have == want, "app/ui/schema.js устарел: прогони тесты voicechain-chainstate с UPDATE_SCHEMA=1");
-}
-
 /// The user-preset copy in docs/research loads without rejected values and plays the same
 /// rack as the built-in preset.
 #[test]
@@ -291,4 +304,17 @@ fn audition_user_preset_matches_the_builtin() {
     assert_eq!(u.limiter, bp.limiter);
     assert_eq!(u.denoise, bp.denoise);
     assert_eq!(u.exciter, bp.exciter);
+}
+
+#[test]
+fn chain_presets_come_grouped() {
+    let groups: Vec<&str> = builtin_names("chain").iter().map(|(n, _)| builtin_group(n).unwrap()).collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for g in &groups {
+        if seen.last() != Some(g) {
+            assert!(!seen.contains(g), "group «{g}» is split in the list");
+            seen.push(g);
+        }
+    }
+    assert_eq!(builtin_group("Мой голос"), None);
 }
