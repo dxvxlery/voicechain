@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use voicechain_analysis::VoiceProfiler;
 use voicechain_bridge::Consumer;
 use voicechain_chainstate::{ChainState, Solo};
@@ -131,12 +130,12 @@ impl Audio {
         *lk(&self.inbox) = Some(p);
     }
 
-    pub fn set_solo(&self, id: &str, v: &Value) -> Result<(), String> {
-        lk(&self.solo).set(id, v)
+    pub fn set_solo(&self, solo: Solo) {
+        *lk(&self.solo) = solo;
     }
 
     pub fn clear_solo(&self) {
-        *lk(&self.solo) = Solo::default();
+        self.set_solo(Solo::default());
     }
 
     pub fn is_running(&self) -> bool {

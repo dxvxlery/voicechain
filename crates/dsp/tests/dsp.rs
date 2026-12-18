@@ -507,3 +507,32 @@ fn full_chain_is_much_faster_than_realtime() {
     eprintln!("bench: 10 s of 48 kHz audio in {:.1} ms ({:.0}x realtime)", el * 1000.0, 10.0 / el);
     assert!(el < 0.2, "took {el} s");
 }
+
+#[test]
+fn stage_order_runs_every_stage_once_and_the_limiter_last() {
+    for tone in [false, true] {
+        for nr in [false, true] {
+            let order = stage_order(tone, nr);
+            for s in Stage::ALL {
+                assert_eq!(order.iter().filter(|&&o| o == s).count(), 1, "{s:?} in order({tone}, {nr})");
+            }
+            assert_eq!(order[STAGES - 1], Stage::Limiter);
+            let pos = |s: Stage| order.iter().position(|&o| o == s).unwrap();
+            assert_eq!(pos(Stage::Eq) > pos(Stage::Compressor), tone);
+            assert_eq!(pos(Stage::Denoise) > pos(Stage::MultiSat), nr);
+            assert!(nr || pos(Stage::Denoise) < pos(Stage::Gate), "the denoiser must hear ungated pauses");
+        }
+    }
+}
+
+#[test]
+fn denoiser_reports_the_latency_the_window_shows() {
+    for sr in [44_100.0, 48_000.0, 96_000.0] {
+        for mode in [NrMode::Instant, NrMode::Lookahead, NrMode::Clean, NrMode::Studio, NrMode::Neural] {
+            let mut d = Denoise::new(sr);
+            d.set_params(&DenoiseParams { amount: 50.0, sensitivity_db: 12.0, mode });
+            d.reset();
+            assert_eq!(d.latency_samples(), denoise_latency_samples(mode, sr), "{mode:?} at {sr}");
+        }
+    }
+}

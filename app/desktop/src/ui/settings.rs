@@ -574,7 +574,7 @@ fn pre_tab(ui: &mut Ui, cx: &mut Context<Ui>) -> Div {
             "Текущие настройки",
             "вся цепочка одним файлом",
             div().flex().child(btn("expCur", Kind::Small, cx, |ui, _, cx| {
-                let n = ui.preset.clone().unwrap_or_else(|| "Мои настройки".into());
+                let n = ui.s.preset().map(String::from).unwrap_or_else(|| "Мои настройки".into());
                 export(ui, Some(n));
                 cx.notify();
             }).child("Экспорт в файл")),

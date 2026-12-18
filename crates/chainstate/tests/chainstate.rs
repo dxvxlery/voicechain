@@ -184,17 +184,11 @@ fn audition_rack_keys_are_validated() {
 }
 
 #[test]
-fn solo_reaches_the_dsp_and_is_validated() {
+fn solo_reaches_the_dsp() {
     let c = ChainState::default();
-    let mut solo = Solo::default();
-    solo.set("eq", &json!(2)).unwrap();
-    solo.set("mb", &json!(5)).unwrap();
-    let p = c.to_dsp(solo);
+    let p = c.to_dsp(Solo { eq: Some(2), mb: Some(5) });
     assert_eq!((p.eq.solo, p.multiband.solo), (Some(2), Some(5)));
-    solo.set("eq", &Value::Null).unwrap();
-    assert_eq!(c.to_dsp(solo).eq.solo, None);
-    assert!(solo.set("eq", &json!(4)).is_err());
-    assert!(solo.set("gate", &json!(0)).is_err());
+    assert_eq!(c.to_dsp(Solo::default()).eq.solo, None);
 }
 
 fn synth_voice(f0: f32) -> Vec<f32> {

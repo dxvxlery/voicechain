@@ -9,14 +9,17 @@ const GLIDE_MS: f32 = 25.0;
 const SOLO_FADE_MS: f32 = 10.0;
 const SHELF_SOLO_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqKind {
     LowShelf,
     Bell,
     HighShelf,
 }
 
-const KINDS: [Kind; 4] = [Kind::LowShelf, Kind::Bell, Kind::Bell, Kind::HighShelf];
+/// The shape of each of the four bands, low to high.
+pub const EQ_KINDS: [EqKind; 4] = [EqKind::LowShelf, EqKind::Bell, EqKind::Bell, EqKind::HighShelf];
+use EqKind as Kind;
+const KINDS: [Kind; 4] = EQ_KINDS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqBand {

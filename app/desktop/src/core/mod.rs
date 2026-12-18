@@ -13,7 +13,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::Value;
-use voicechain_chainstate::ChainState;
+use voicechain_chainstate::session::Store;
+use voicechain_chainstate::{ChainState, Solo};
 use voicechain_engine::{find_virtual_cable, list_asio_drivers, list_inputs, list_outputs, AsioInfo, DeviceInfo};
 
 use audio::{Audio, EngineStatus};
@@ -85,6 +86,24 @@ impl AudioConfig {
             asio_driver: s.asio_driver.clone(),
             asio_input: s.asio_input,
             asio_output: s.asio_output,
+        }
+    }
+}
+
+/// (min, max) dB of the level knobs; `Core` clamps to these and the window draws them.
+pub const INPUT_GAIN_DB: (f32, f32) = (-12.0, 24.0);
+pub const MONITOR_GAIN_DB: (f32, f32) = (-40.0, 24.0);
+pub const CABLE_GAIN_DB: (f32, f32) = (-40.0, 12.0);
+
+impl Control {
+    /// The same control with its level in range.
+    pub fn clamped(self) -> Self {
+        let c = |v: f32, (lo, hi): (f32, f32)| if v.is_finite() { v.clamp(lo, hi) } else { 0.0f32.clamp(lo, hi) };
+        match self {
+            Control::InputGainDb(v) => Control::InputGainDb(c(v, INPUT_GAIN_DB)),
+            Control::MonitorGainDb(v) => Control::MonitorGainDb(c(v, MONITOR_GAIN_DB)),
+            Control::CableGainDb(v) => Control::CableGainDb(c(v, CABLE_GAIN_DB)),
+            other => other,
         }
     }
 }
@@ -162,18 +181,6 @@ impl Core {
 
     pub fn set_param(&self, id: &str, key: &str, value: &Value) -> Result<ChainState, String> {
         self.edit_chain(None, |c| c.set_param(id, key, value))
-    }
-
-    /// Solo only changes what is heard: it is not saved and does not mark the preset as edited.
-    pub fn set_solo(&self, id: &str, value: &Value) -> Result<(), String> {
-        self.audio.set_solo(id, value)?;
-        self.audio.push_chain(&self.chain());
-        Ok(())
-    }
-
-    pub fn clear_solo(&self) {
-        self.audio.clear_solo();
-        self.audio.push_chain(&self.chain());
     }
 
     /// Replaces the whole chain at once (wizard, A/B, undo), validated like single edits.
@@ -268,9 +275,9 @@ impl Core {
 
     pub fn set_control(&self, c: Control) {
         let ctl = &self.audio.controls;
+        let c = c.clamped();
         match c {
             Control::InputGainDb(v) => {
-                let v = v.clamp(-12.0, 24.0);
                 ctl.set_input_gain_db(v);
                 self.settings.update(|s| s.input_gain_db = v);
             }
@@ -287,7 +294,6 @@ impl Core {
                 ctl.set_monitor_raw(saved != held);
             }
             Control::MonitorGainDb(v) => {
-                let v = v.clamp(-60.0, 24.0);
                 ctl.set_monitor_gain_db(v);
                 self.settings.update(|s| s.monitor_gain_db = v);
             }
@@ -296,7 +302,6 @@ impl Core {
                 self.settings.update(|s| s.cable_enabled = v);
             }
             Control::CableGainDb(v) => {
-                let v = v.clamp(-60.0, 12.0);
                 ctl.set_cable_gain_db(v);
                 self.settings.update(|s| s.cable_gain_db = v);
             }
@@ -328,5 +333,30 @@ impl Core {
             s.rack_removed = Some(removed);
             s.all_off = all_off;
         });
+    }
+}
+
+/// The editing session keeps its chain here: settings on disk plus the audio thread.
+impl Store for Core {
+    fn edit(&self, f: &mut dyn FnMut(&mut ChainState) -> Result<(), String>) -> Result<ChainState, String> {
+        self.edit_chain(None, f)
+    }
+
+    fn replace(&self, chain: ChainState, preset: Option<String>) -> Result<ChainState, String> {
+        self.set_chain(chain, preset)
+    }
+
+    fn load_preset(&self, scope: &str, name: &str) -> Result<ChainState, String> {
+        Core::load_preset(self, scope, name)
+    }
+
+    /// Solo only changes what is heard: it is not saved and does not mark the preset as edited.
+    fn hear_solo(&self, solo: Solo) {
+        self.audio.set_solo(solo);
+        self.audio.push_chain(&self.chain());
+    }
+
+    fn save_rack(&self, removed: Vec<String>, all_off: Vec<String>) {
+        self.set_rack(removed, all_off);
     }
 }

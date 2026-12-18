@@ -394,9 +394,9 @@ fn starts(ui: &mut Ui, cx: &mut Context<Ui>) -> Div {
             None => groups.push((g, vec![(p.name.clone(), p.description.clone())])),
         }
     }
-    if ui.preset != ui.chip_for {
-        ui.chip_for = ui.preset.clone();
-        if let Some(g) = ui.preset.as_ref().and_then(|n| ui.chain_presets.iter().find(|p| p.builtin && &p.name == n)).map(|p| p.group.unwrap_or(OTHER_GROUP).to_string()) {
+    if ui.s.preset() != ui.chip_for.as_deref() {
+        ui.chip_for = ui.s.preset().map(String::from);
+        if let Some(g) = ui.s.preset().and_then(|n| ui.chain_presets.iter().find(|p| p.builtin && p.name == n)).map(|p| p.group.unwrap_or(OTHER_GROUP).to_string()) {
             ui.chip_group = Some(g);
         }
     }
@@ -417,7 +417,7 @@ fn starts(ui: &mut Ui, cx: &mut Context<Ui>) -> Div {
     let mut chips = div().flex().flex_wrap().gap(px(8.0));
     let list = groups.into_iter().find(|(g, _)| Some(g) == cur.as_ref()).map(|(_, v)| v).unwrap_or_default();
     for (i, (name, desc)) in list.into_iter().enumerate() {
-        let on = ui.preset.as_deref() == Some(name.as_str()) && !ui.dirty;
+        let on = ui.s.is_preset(&name);
         let n2 = name.clone();
         chips = chips.child(with_tip(
             div()

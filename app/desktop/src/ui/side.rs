@@ -90,9 +90,10 @@ fn rack(ui: &mut Ui, cx: &mut Context<Ui>) -> impl IntoElement {
     let shown: Vec<&'static str> = rows.iter().flat_map(|r| r.ids.iter().copied()).filter(|id| ui.in_rack(id)).collect();
     let off = shown.iter().filter(|id| !ui.m.on(id)).count();
     let any_on = MODS.iter().any(|m| ui.m.on(m.id));
-    let back = !any_on && ui.all_off.iter().any(|id| MODS.iter().any(|m| m.id == id));
+    let all_off = ui.s.all_off();
+    let back = !any_on && !all_off.is_empty();
     let all_tip = if back {
-        format!("Включить снова: {}", ui.all_off.iter().filter_map(|id| MODS.iter().find(|m| m.id == id)).map(|m| m.name).collect::<Vec<_>>().join(", "))
+        format!("Включить снова: {}", all_off.iter().map(|id| spec(id).name).collect::<Vec<_>>().join(", "))
     } else if any_on {
         "Выключить все модули. Повторное нажатие включит обратно те, что работали".to_string()
     } else {
@@ -111,7 +112,7 @@ fn rack(ui: &mut Ui, cx: &mut Context<Ui>) -> impl IntoElement {
         .text_color(c(if back { OK } else { T2 }))
         .whitespace_nowrap()
         .child(icon(Icon::Power, 11.0, if back { OK } else { T2 }))
-        .child(if back { format!("Вернуть {}", ui.all_off.len()) } else { "Выкл. все".to_string() });
+        .child(if back { format!("Вернуть {}", all_off.len()) } else { "Выкл. все".to_string() });
     let all_btn = if any_on || back {
         all_btn.cursor_pointer().hover(|s| s.bg(c(BG3)).text_color(c(T0))).on_click(cx.listener(|ui, _, _, cx| {
             ui.all_toggle();

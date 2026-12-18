@@ -188,13 +188,14 @@ fn bknob(ui: &Ui, id: &'static str, i: usize, key: &'static str, color: u32, siz
 fn pseg(ui: &Ui, id: &'static str, key: &'static str, cx: &mut Context<Ui>) -> Div {
     let Some(ps) = pspec(id, key) else { return div() };
     let cur = ui.m.val(id, key).clone();
+    let sr = ui.rate();
     let items = ps
         .choices
         .unwrap_or(&[])
         .iter()
         .map(|ch| {
             let v = ch.v;
-            seg_item(ch.label, v.matches(&cur), act(move |ui, _, cx| {
+            seg_item(choice_label(id, key, ch, sr), v.matches(&cur), act(move |ui, _, cx| {
                 ui.set_param(id, key, v.json());
                 cx.notify();
             }))
@@ -265,7 +266,7 @@ fn bb(key: impl Into<SharedString>, on: bool, col: u32, text: String, cx: &mut C
 
 fn band_btns(ui: &Ui, id: &'static str, i: usize, col: u32, cx: &mut Context<Ui>) -> Div {
     let on = ui.m.bon(id, i);
-    let solo = ui.solo == Some((id, i));
+    let solo = ui.s.solo() == Some((id, i));
     div()
         .flex()
         .gap(px(6.0))
@@ -275,7 +276,7 @@ fn band_btns(ui: &Ui, id: &'static str, i: usize, col: u32, cx: &mut Context<Ui>
         ))
         .child(with_tip(
             bb(format!("bbsolo:{id}"), solo, col, "Соло".into(), cx, move |ui, _, _| {
-                let cur = ui.solo == Some((id, i));
+                let cur = ui.s.solo() == Some((id, i));
                 ui.set_solo(id, if cur { None } else { Some(i) });
             }),
             "Слышно только эту полосу. Alt + зажать точку на графике — соло, пока держишь",
@@ -355,7 +356,7 @@ pub fn render(ui: &mut Ui, cx: &mut Context<Ui>) -> impl IntoElement {
 }
 
 fn header(ui: &mut Ui, id: &'static str, sp: &'static ModSpec, on: bool, cx: &mut Context<Ui>) -> Div {
-    let lat = mod_latency(&ui.m, id);
+    let lat = mod_latency(&ui.m, id, ui.rate());
     let mut left = div()
         .flex()
         .items_center()
@@ -375,7 +376,7 @@ fn header(ui: &mut Ui, id: &'static str, sp: &'static ModSpec, on: bool, cx: &mu
                 .border_color(c(LN2))
                 .child(format!("{} мс задержки", trim_num(lat, 1))),
         );
-    if let Some((sid, i)) = ui.solo.filter(|(s, _)| *s == id) {
+    if let Some((sid, i)) = ui.s.solo().filter(|(s, _)| *s == id) {
         let col = if sid == "eq" { EQC[i % 4] } else { MBC[i % 6] };
         let nm = if sid == "eq" { EQ_NAMES[i % 4].to_string() } else { mb_name(i, ui.m.mb_count()) };
         left = left.child(with_tip(
@@ -449,7 +450,7 @@ fn graph(ui: &mut Ui, id: &'static str, cx: &mut Context<Ui>) -> Div {
     let m = ui.m.clone();
     let live = ui.live.clone();
     let vs = ui.viz;
-    let solo = ui.solo;
+    let solo = ui.s.solo();
     let bypass = ui.bypass;
     let geo = ui.viz_geo.clone();
     let cv = canvas(
@@ -539,7 +540,7 @@ fn presets_block(ui: &mut Ui, id: &'static str, cx: &mut Context<Ui>) -> Div {
     let sp = spec(id);
     let on = ui.m.on(id);
     let list = ui.mpl.get(id).cloned().unwrap_or_default();
-    let active = ui.mp_active.get(id).cloned();
+    let active = ui.s.chip(id).map(String::from);
     let mut chips = div().flex().flex_wrap().gap(px(6.0));
     for (i, p) in list.iter().enumerate() {
         let name = p.name.clone();
@@ -564,7 +565,7 @@ fn presets_block(ui: &mut Ui, id: &'static str, cx: &mut Context<Ui>) -> Div {
                 .hover(|s| s.border_color(c(LN3)).text_color(c(T0)))
                 .child(name.clone())
                 .on_click(cx.listener(move |ui, _, _, cx| {
-                    ui.load_module_preset(id, &n2, builtin);
+                    ui.load_module_preset(id, &n2);
                     cx.notify();
                 })),
             p.description.clone(),
@@ -627,9 +628,6 @@ fn params(ui: &mut Ui, id: &'static str, cx: &mut Context<Ui>) -> Div {
                     seg_item(k.to_string(), n == k, act(move |ui, _, cx| {
                         if ui.viz.mb_sel >= k {
                             ui.viz.mb_sel = 0;
-                        }
-                        if ui.solo.is_some_and(|(s, b)| s == "mb" && b >= k) {
-                            ui.clear_solo();
                         }
                         ui.set_param("mb", "count", json!(k));
                         cx.notify();
@@ -740,7 +738,7 @@ fn params(ui: &mut Ui, id: &'static str, cx: &mut Context<Ui>) -> Div {
                 box_ = box_.child(pseg(ui, id, k, cx));
             }
             let t = match id {
-                "nr" => Some("«Задержка»: 0 мс — для пения и мониторинга в наушниках; 5 мс — то же, но начало слов не срезается; 11 мс — убирает шум и между гармониками голоса, низ баритона не трогает; 21 мс — самый чистый из обычных, для записи и подкастов; «ИИ 55 мс» — нейросеть DeepFilterNet3 сама чистит голос: убирает клавиатуру, щелчки, гул и эхо комнаты, «Сила» ограничивает, насколько глубоко (100 % — без ограничения). Слышать себя с ней в наушниках неудобно, проверяй по записи или в Discord. Работает только при 48 кГц, иначе включается режим 21 мс. «ИИ-подавление» — подсказка от маленькой нейросети для обычных режимов, в режиме ИИ не нужна."),
+                "nr" => Some("«Задержка» (цифры для 48 кГц): 0 мс — для пения и мониторинга в наушниках; 5 мс — то же, но начало слов не срезается; 11 мс — убирает шум и между гармониками голоса, низ баритона не трогает; 21 мс — самый чистый из обычных, для записи и подкастов; «ИИ 55 мс» — нейросеть DeepFilterNet3 сама чистит голос: убирает клавиатуру, щелчки, гул и эхо комнаты, «Сила» ограничивает, насколько глубоко (100 % — без ограничения). Слышать себя с ней в наушниках неудобно, проверяй по записи или в Discord. Работает только при 48 кГц, иначе включается режим 21 мс. «ИИ-подавление» — подсказка от маленькой нейросети для обычных режимов, в режиме ИИ не нужна."),
                 "clar" => Some("Модуль ловит начало каждой согласной в полосе около «Частоты» и на миг поднимает её. Гласные и тянущиеся «с» не трогает, поэтому голос не становится резким. Ниже частота — разборчивее «т», «к», «п», выше — чётче «с», «ц»."),
                 "chest" => Some("«Плотность» — сколько обертонов низких нот добавить. «Частота» — до какой ноты они добавляются: низкому голосу 90–120 Гц, высокому 150–200 Гц. «Подтянуть низ» убирает настоящий бас под этой частотой до −6 дБ — глубина остаётся, гул уходит."),
                 "msat" => Some("Голос делится на три полосы, и каждую насыщаешь отдельно: низ — тепло, середина — плотность и «вперёд», верх — блеск согласных. Громкость при этом сохраняется."),

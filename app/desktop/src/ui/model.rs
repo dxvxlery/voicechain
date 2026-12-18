@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
+use voicechain_chainstate::macros::Macro as CMacro;
+use voicechain_chainstate::{nr_latency_ms, NrKind, BREATH_MAX_DB};
 use voicechain_chainstate::{
     module_ranges, ChainState, DEQ_BAND_RANGES, EQ_BAND_RANGES, MB_BAND_RANGES, RES_BAND_RANGES,
 };
@@ -102,7 +104,7 @@ const LIM_LOOK: &[Ch] = &[
 ];
 const MB_COUNT: &[Ch] = &[ch(ChV::N(4.0), "4"), ch(ChV::N(5.0), "5"), ch(ChV::N(6.0), "6")];
 
-pub const CLAR_MAX_DB: f64 = 8.0;
+pub const CLAR_MAX_DB: f64 = voicechain_dsp::CLARITY_MAX_BOOST_DB as f64;
 
 pub struct ModSpec {
     pub id: &'static str,
@@ -142,7 +144,7 @@ pub static MODS: [ModSpec; 20] = [
         k("margin", "Запас над шумом", Unit::Db),
     ] },
     ModSpec { id: "breath", name: "Дыхание", color: 0x14b8a6, key: Some("amt"), desc: "Делает тише вдохи и шорохи между словами. Сами слова и их тихие концы не трогает.", params: &[
-        kf("amt", "Насколько тише", Unit::Pct, |v| if v < 0.5 { "0 дБ".into() } else { format!("−{:.1} дБ", v * 0.2) }),
+        kf("amt", "Насколько тише", Unit::Pct, |v| if v < 0.5 { "0 дБ".into() } else { format!("−{:.1} дБ", v / 100.0 * BREATH_MAX_DB as f64) }),
         k("sens", "Чувствительность", Unit::Pct),
     ] },
     ModSpec { id: "lev", name: "Автогромкость", color: 0x84cc16, key: Some("target"), desc: "Плавно подтягивает громкость к цели: отошёл от микрофона или заговорил тише — подровняет. В паузах замирает.", params: &[
@@ -203,7 +205,7 @@ pub static MODS: [ModSpec; 20] = [
     ModSpec { id: "chest", name: "Грудь", color: 0xd97706, key: Some("amt"), desc: "Голос звучит глубже даже в телефоне и ноутбуке: вместо подъёма баса добавляет обертона низких нот.", params: &[
         k("amt", "Плотность", Unit::Pct),
         kl("freq", "Частота", Unit::Hz),
-        kf("tight", "Подтянуть низ", Unit::Pct, |v| if v < 0.5 { "выкл".into() } else { format!("−{:.1} дБ", v * 0.06) }),
+        kf("tight", "Подтянуть низ", Unit::Pct, |v| if v < 0.5 { "выкл".into() } else { format!("−{:.1} дБ", v / 100.0 * voicechain_dsp::CHEST_MAX_TIGHTEN_DB as f64) }),
     ] },
     ModSpec { id: "clar", name: "Чёткость согласных", color: 0xfde047, key: Some("amt"), desc: "Подчёркивает начала согласных — «т», «к», «п», «с» — и речь становится разборчивее без лишней яркости гласных.", params: &[
         kf("amt", "Сила", Unit::Pct, |v| format!("{} % · до +{:.1} дБ", v.round(), v * CLAR_MAX_DB / 100.0)),
@@ -241,7 +243,40 @@ pub static MODS: [ModSpec; 20] = [
 ];
 
 pub fn spec(id: &str) -> &'static ModSpec {
-    MODS.iter().find(|m| m.id == id).unwrap_or(&MODS[0])
+    let found = MODS.iter().find(|m| m.id == id);
+    debug_assert!(found.is_some(), "no module spec «{id}»");
+    found.unwrap_or(&MODS[0])
+}
+
+/// The window's tables against the chain: every module has a spec and every key a spec
+/// names exists in the chain, so a typo cannot read back as a silent 0. Runs at start; what
+/// does not match goes to the log (and stops a debug build).
+pub fn spec_mismatches() -> Vec<String> {
+    let mut bad = Vec::new();
+    let chain = serde_json::to_value(ChainState::default()).unwrap_or(Value::Null);
+    for id in voicechain_chainstate::module_ids() {
+        if !MODS.iter().any(|m| m.id == id) {
+            bad.push(format!("{id}: нет описания модуля"));
+        }
+    }
+    for m in MODS.iter() {
+        let Some(obj) = chain.get(m.id) else {
+            bad.push(format!("{}: нет такого модуля", m.id));
+            continue;
+        };
+        for p in m.params {
+            if obj.get(p.key).is_none() {
+                bad.push(format!("{}.{}: нет такого параметра", m.id, p.key));
+            }
+        }
+        let band = obj.get("bands").and_then(|b| b.get(0));
+        for p in band_spec(m.id) {
+            if band.and_then(|b| b.get(p.key)).is_none() {
+                bad.push(format!("{}.bands.{}: нет такого параметра", m.id, p.key));
+            }
+        }
+    }
+    bad
 }
 
 pub fn pspec(id: &str, key: &str) -> Option<&'static PSpec> {
@@ -280,7 +315,14 @@ pub const EQC: [u32; 4] = [0x60a5fa, 0xf472b6, 0xfacc15, 0xa78bfa];
 pub const MBC: [u32; 6] = [0x60a5fa, 0x34d399, 0xfacc15, 0xfb923c, 0xf472b6, 0xa78bfa];
 pub const DEQC: [u32; 4] = [0x5eead4, 0xf472b6, 0xfacc15, 0xa78bfa];
 pub const EQ_NAMES: [&str; 4] = ["Низ", "Середина", "Присутствие", "Воздух"];
-pub const EQ_TYPES: [&str; 4] = ["ls", "pk", "pk", "hs"];
+/// Filter type of EQ band `i`, as `coef` takes it: the DSP's own band shapes.
+pub fn eq_type(i: usize) -> &'static str {
+    match voicechain_dsp::EQ_KINDS[i] {
+        voicechain_dsp::EqKind::LowShelf => "ls",
+        voicechain_dsp::EqKind::Bell => "pk",
+        voicechain_dsp::EqKind::HighShelf => "hs",
+    }
+}
 
 pub fn mb_name(i: usize, count: usize) -> String {
     let names: &[&str] = match count {
@@ -503,24 +545,25 @@ impl Model {
     }
 
     pub fn m(&self, id: &str) -> &Value {
-        self.cj.get(id).unwrap_or(&Value::Null)
+        let v = self.cj.get(id);
+        debug_assert!(v.is_some(), "no module «{id}» in the chain");
+        v.unwrap_or(&Value::Null)
     }
 
     pub fn on(&self, id: &str) -> bool {
         self.m(id).get("enabled").and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// One value by key. A key the chain does not have is a bug: debug builds stop on it.
     pub fn val(&self, id: &str, key: &str) -> &Value {
-        self.m(id).get(key).unwrap_or(&Value::Null)
+        let v = self.m(id).get(key);
+        debug_assert!(v.is_some(), "no parameter «{id}.{key}» in the chain");
+        v.unwrap_or(&Value::Null)
     }
 
     pub fn v(&self, id: &str, key: &str) -> f64 {
         let v = self.val(id, key);
         v.as_f64().unwrap_or_else(|| if v.as_bool() == Some(true) { 1.0 } else { 0.0 })
-    }
-
-    pub fn b(&self, id: &str, key: &str) -> bool {
-        self.val(id, key).as_bool().unwrap_or(false)
     }
 
     pub fn s(&self, id: &str, key: &str) -> &str {
@@ -597,24 +640,15 @@ pub struct Row {
     pub ids: Vec<&'static str>,
 }
 
+/// The rack in processing order (the DSP's own order), cut where the tone and the dynamics start.
 pub fn chain_rows(m: &Model) -> Vec<Row> {
-    let mut rows = if m.post_tone() {
-        vec![
-            Row { label: "Очистка", ids: vec!["hpf", "mic", "nr", "gate", "breath", "lev", "res"] },
-            Row { label: "Плотность и тембр", ids: vec!["comp", "mb", "ny", "refeq", "eq", "deq", "deess", "chest", "clar", "exc", "msat", "sat", "lim"] },
-        ]
-    } else {
-        vec![
-            Row { label: "Очистка", ids: vec!["hpf", "mic", "nr", "gate", "breath", "lev", "res", "deess"] },
-            Row { label: "Тембр", ids: vec!["refeq", "eq", "deq", "comp", "mb", "ny", "chest", "clar", "exc", "msat", "sat", "lim"] },
-        ]
-    };
-    if m.b("nr", "post") {
-        rows[0].ids.retain(|id| *id != "nr");
-        let at = rows[1].ids.iter().position(|id| *id == "msat").map(|p| p + 1).unwrap_or(rows[1].ids.len());
-        rows[1].ids.insert(at, "nr");
-    }
-    rows
+    let order = m.chain.processing_order();
+    let split = order.iter().position(|id| matches!(*id, "refeq" | "eq" | "deq" | "comp")).unwrap_or(order.len());
+    let (clean, rest) = order.split_at(split);
+    vec![
+        Row { label: "Очистка", ids: clean.to_vec() },
+        Row { label: if m.chain.post_tone { "Плотность и тембр" } else { "Тембр" }, ids: rest.to_vec() },
+    ]
 }
 
 pub fn bands_word(n: usize) -> String {
@@ -660,22 +694,24 @@ pub fn tile_val(m: &Model, id: &str) -> String {
     }
 }
 
-/// Latency a module adds, ms (as the UI promises it).
-pub fn mod_latency(m: &Model, id: &str) -> f64 {
-    if !m.on(id) {
-        return 0.0;
+/// Latency a module adds at `sample_rate`, ms: the DSP's own numbers.
+pub fn mod_latency(m: &Model, id: &str, sample_rate: f64) -> f64 {
+    m.chain.latency_ms(id, sample_rate as f32) as f64
+}
+
+/// What a choice is called. The denoiser modes show their delay at the rate the engine runs at.
+pub fn choice_label(id: &str, key: &str, ch: &Ch, sample_rate: f64) -> String {
+    if let (("nr", "mode"), ChV::S(mode)) = ((id, key), ch.v)
+        && let Ok(kind) = serde_json::from_value::<NrKind>(json!(mode))
+    {
+        let neural = kind == NrKind::Neural;
+        if neural && (sample_rate - 48_000.0).abs() >= 1.0 {
+            return "ИИ · нужно 48 кГц".into();
+        }
+        let ms = nr_latency_ms(kind, sample_rate as f32).round();
+        return if neural { format!("ИИ {ms} мс") } else { format!("{ms} мс") };
     }
-    match id {
-        "lim" => m.v("lim", "look"),
-        "nr" => match m.s("nr", "mode") {
-            "fast" => 5.0,
-            "clean" => 11.0,
-            "studio" => 21.0,
-            "neural" => 55.0,
-            _ => 0.0,
-        },
-        _ => 0.0,
-    }
+    ch.label.to_string()
 }
 
 // ---------- module presets: which chip matches the current knobs ----------
@@ -825,7 +861,7 @@ pub fn eq_band_db(m: &Model, i: usize, f: f64, sr: f64) -> f64 {
     if !m.bon("eq", i) || g.abs() < 0.01 || f >= sr * 0.5 {
         return 0.0;
     }
-    mag_db(&coef(EQ_TYPES[i], m.bv("eq", i, "f").min(sr * 0.45), g, m.bv("eq", i, "q"), sr), f, sr)
+    mag_db(&coef(eq_type(i), m.bv("eq", i, "f").min(sr * 0.45), g, m.bv("eq", i, "q"), sr), f, sr)
 }
 
 pub fn hpf_raw(m: &Model, f: f64) -> f64 {
@@ -850,7 +886,9 @@ pub fn freqs(n: usize, sr: f64) -> Vec<f64> {
 
 // ---------- the simple view's six knobs (same formulas as the backend's macros) ----------
 
+/// A quick-setup slider: its formulas are `chainstate`'s [`CMacro`], the texts are the window's.
 pub struct Macro {
+    pub m: CMacro,
     pub module: &'static str,
     pub name: &'static str,
     pub desc: &'static str,
@@ -860,65 +898,26 @@ pub struct Macro {
     pub bipolar: bool,
 }
 
+const fn mac(m: CMacro, name: &'static str, desc: &'static str, def: f64) -> Macro {
+    let (min, max) = m.range();
+    Macro { m, module: m.module(), name, desc, min: min as f64, max: max as f64, def, bipolar: min < 0.0 }
+}
+
 pub const MACROS: [Macro; 6] = [
-    Macro { module: "nr", name: "Шумодав", desc: "Гул, шипение, вентилятор — находит и убирает сам", min: 0.0, max: 100.0, def: 40.0, bipolar: false },
-    Macro { module: "gate", name: "Тишина в паузах", desc: "Глушит клавиатуру и дыхание между фразами", min: 0.0, max: 100.0, def: 40.0, bipolar: false },
-    Macro { module: "eq", name: "Тембр", desc: "Влево — темнее и мягче, вправо — ярче и разборчивее", min: -100.0, max: 100.0, def: 0.0, bipolar: true },
-    Macro { module: "comp", name: "Ровная громкость", desc: "Тихие слова громче, громкие — тише", min: 0.0, max: 100.0, def: 50.0, bipolar: false },
-    Macro { module: "deess", name: "Мягкие шипящие", desc: "Смягчает резкие «с», «ш», «щ»", min: 0.0, max: 100.0, def: 40.0, bipolar: false },
-    Macro { module: "sat", name: "Теплота", desc: "Плотный «дорогой» звук, как с ленты", min: 0.0, max: 100.0, def: 20.0, bipolar: false },
+    mac(CMacro::Nr, "Шумодав", "Гул, шипение, вентилятор — находит и убирает сам", 40.0),
+    mac(CMacro::Gate, "Тишина в паузах", "Глушит клавиатуру и дыхание между фразами", 40.0),
+    mac(CMacro::Tone, "Тембр", "Влево — темнее и мягче, вправо — ярче и разборчивее", 0.0),
+    mac(CMacro::Comp, "Ровная громкость", "Тихие слова громче, громкие — тише", 50.0),
+    mac(CMacro::Deess, "Мягкие шипящие", "Смягчает резкие «с», «ш», «щ»", 40.0),
+    mac(CMacro::Sat, "Теплота", "Плотный «дорогой» звук, как с ленты", 20.0),
 ];
 
 pub fn macro_read(m: &Model, i: usize) -> f64 {
-    let c = |v: f64, a: f64, b: f64| v.clamp(a, b);
-    match i {
-        0 => if m.on("nr") { m.v("nr", "amt") } else { 0.0 },
-        1 => if m.on("gate") { c((m.v("gate", "thr") + 80.0) / 0.5, 0.0, 100.0) } else { 0.0 },
-        2 => c(m.bv("eq", 2, "g") / 0.06, -100.0, 100.0),
-        3 => if m.on("comp") { c((-6.0 - m.v("comp", "thr")) / 0.3, 0.0, 100.0) } else { 0.0 },
-        4 => if m.on("deess") { c(-m.v("deess", "range") / 0.15, 0.0, 100.0) } else { 0.0 },
-        _ => if m.on("sat") { m.v("sat", "drive") } else { 0.0 },
-    }
+    MACROS[i].m.read(&m.chain) as f64
 }
 
-/// Applies macro `i` at value `v` to the chain.
-pub fn macro_apply(c: &mut ChainState, m: &Model, i: usize, v: f64) -> Result<(), String> {
-    let on = v > 0.0;
-    let set = |c: &mut ChainState, id: &str, k: &str, x: f64| c.set_param(id, k, &json!(x));
-    match i {
-        0 => {
-            c.set_enabled("nr", on)?;
-            set(c, "nr", "amt", v)
-        }
-        1 => {
-            c.set_enabled("gate", on)?;
-            set(c, "gate", "thr", -80.0 + v * 0.5)?;
-            set(c, "gate", "range", -(10.0 + v * 0.4))
-        }
-        2 => {
-            c.set_enabled("eq", true)?;
-            for (b, k) in [(0usize, -0.03), (2, 0.06), (3, 0.05)] {
-                c.set_eq_band(b, m.bv("eq", b, "f") as f32, (v * k) as f32, m.bv("eq", b, "q") as f32)?;
-            }
-            Ok(())
-        }
-        3 => {
-            c.set_enabled("comp", on)?;
-            let thr = -6.0 - v * 0.3;
-            let ratio = 1.2 + v * 0.06;
-            set(c, "comp", "thr", thr)?;
-            set(c, "comp", "ratio", ratio)?;
-            set(c, "comp", "makeup", ((-thr * (1.0 - 1.0 / ratio) * 0.5) * 10.0).round() / 10.0)
-        }
-        4 => {
-            c.set_enabled("deess", on)?;
-            set(c, "deess", "range", -v * 0.15)?;
-            set(c, "deess", "thr", -12.0 - v * 0.25)
-        }
-        _ => {
-            c.set_enabled("sat", on)?;
-            set(c, "sat", "drive", v)?;
-            set(c, "sat", "mix", 30.0 + v * 0.5)
-        }
-    }
+/// Moves macro `i` to `v` in the chain.
+pub fn macro_apply(c: &mut ChainState, i: usize, v: f64) -> Result<(), String> {
+    MACROS[i].m.apply(c, v as f32);
+    Ok(())
 }

@@ -4,37 +4,40 @@ use voicechain_dsp::{
     BreathParams, ChainParams, ChestParams, ClarityParams, CompressorOptions, CompressorParams, DeEssDetect, DeEssShape, DeEsserParams, DenoiseParams, DynBand, DynEqParams, MatchEqParams, MultiSatParams, EqBand, EqParams, ExciterMode,
     ExciterParams, GateParams, HighPassParams, LevelerParams, LimiterOptions, LimiterParams, Lookahead, MbBand, MbDetector, MicFixParams, MicModel, NrMode,
     MultibandParams, ParallelParams, ResBand, ResonanceParams, Room, SatMode, SaturationParams, Slope, Stage,
-    MB_MAX_BANDS, MB_MIN_BANDS, STAGES,
+    denoise_latency_samples, stage_order, MB_MAX_BANDS, MB_MIN_BANDS, STAGES,
 };
+
+/// Breath control at «Насколько тише» 100 %: breaths this many dB quieter.
+pub const BREATH_MAX_DB: f32 = 20.0;
+
+fn nr_mode(kind: NrKind) -> NrMode {
+    match kind {
+        NrKind::Instant => NrMode::Instant,
+        NrKind::Fast => NrMode::Lookahead,
+        NrKind::Clean => NrMode::Clean,
+        NrKind::Studio => NrMode::Studio,
+        NrKind::Neural => NrMode::Neural,
+    }
+}
+
+/// The delay a denoiser mode adds at `sample_rate`, ms: what the DSP really does, including
+/// the neural mode falling back to «studio» away from 48 kHz.
+pub fn nr_latency_ms(kind: NrKind, sample_rate: f32) -> f32 {
+    let sr = if sample_rate.is_finite() && sample_rate >= 8_000.0 { sample_rate } else { 48_000.0 };
+    denoise_latency_samples(nr_mode(kind), sr) as f32 * 1000.0 / sr
+}
 
 use crate::modules::*;
 
 /// Listening aid: plays one band of the EQ or the multiband alone. Lives only in memory,
-/// never in settings or presets, and reaches the DSP through `ChainState::to_dsp`.
+/// never in settings or presets, and reaches the DSP through `ChainState::to_dsp`; the
+/// editing session (`session::Session`) decides which band and checks it exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Solo {
     pub eq: Option<usize>,
     pub mb: Option<usize>,
 }
 
-impl Solo {
-    /// `null` turns solo off, a number solos that band.
-    pub fn set(&mut self, id: &str, v: &Value) -> Result<(), String> {
-        let (slot, max) = match id {
-            "eq" => (&mut self.eq, EQ_BANDS),
-            "mb" => (&mut self.mb, MB_MAX_BANDS),
-            _ => return Err(format!("У модуля «{id}» нет прослушивания полосы")),
-        };
-        *slot = match v {
-            Value::Null => None,
-            _ => match v.as_u64() {
-                Some(i) if (i as usize) < max => Some(i as usize),
-                _ => return Err(format!("{id}.solo: номер полосы от 0 до {} или null", max - 1)),
-            },
-        };
-        Ok(())
-    }
-}
 
 fn unknown_module(id: &str) -> String {
     format!("Неизвестный модуль «{id}»")
@@ -178,7 +181,8 @@ registry! {
     lim: Lim => Limiter,
 }
 
-/// Module ids in chain order.
+/// Module ids in registry order (how settings and presets list them; the sound runs in
+/// [`ChainState::processing_order`]).
 pub fn module_ids() -> impl Iterator<Item = &'static str> {
     MODULES.iter().map(|(id, _)| *id)
 }
@@ -188,6 +192,26 @@ pub fn is_module(id: &str) -> bool {
 }
 
 impl ChainState {
+    /// Module ids in the order the sound goes through them for this chain's order switches.
+    pub fn processing_order(&self) -> Vec<&'static str> {
+        stage_order(self.post_tone, self.nr.post)
+            .iter()
+            .filter_map(|st| MODULES.iter().find(|(_, s)| s == st).map(|(id, _)| *id))
+            .collect()
+    }
+
+    /// The delay module `id` adds at `sample_rate`, ms; 0 while it is off.
+    pub fn latency_ms(&self, id: &str, sample_rate: f32) -> f32 {
+        if !self.enabled(id).unwrap_or(false) {
+            return 0.0;
+        }
+        match id {
+            "nr" => nr_latency_ms(self.nr.mode, sample_rate),
+            "lim" => Lookahead::nearest(self.lim.look).ms(),
+            _ => 0.0,
+        }
+    }
+
     pub fn set_eq_band(&mut self, index: usize, f: f32, g: f32, q: f32) -> Result<(), String> {
         self.eq.set_band(index, f, g, q)
     }
@@ -236,13 +260,7 @@ impl ChainState {
             denoise: DenoiseParams {
                 amount: self.nr.amt,
                 sensitivity_db: 3.0 + self.nr.sens / 100.0 * 21.0,
-                mode: match self.nr.mode {
-                    NrKind::Instant => NrMode::Instant,
-                    NrKind::Fast => NrMode::Lookahead,
-                    NrKind::Clean => NrMode::Clean,
-                    NrKind::Studio => NrMode::Studio,
-                    NrKind::Neural => NrMode::Neural,
-                },
+                mode: nr_mode(self.nr.mode),
             },
             denoise_ai: self.nr.ai,
             high_pass: HighPassParams {
@@ -314,7 +332,7 @@ impl ChainState {
                 lookahead: Lookahead::nearest(self.lim.look),
             },
             limiter_options: LimiterOptions { true_peak: self.lim.tp, hold_ms: self.lim.hold, soft_clip: self.lim.clip },
-            breath: BreathParams { amount_db: self.breath.amt * 0.2, sensitivity: self.breath.sens / 100.0 },
+            breath: BreathParams { amount_db: self.breath.amt / 100.0 * BREATH_MAX_DB, sensitivity: self.breath.sens / 100.0 },
             leveler: LevelerParams {
                 target_db: self.lev.target,
                 range_db: self.lev.range,

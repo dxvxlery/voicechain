@@ -14,7 +14,7 @@ use super::model::*;
 use super::paint::{fx, Al, Painter, Pt};
 use super::theme::*;
 use super::widgets::*;
-use super::{Modal, Slot, Ui};
+use super::{Modal, Ui};
 use crate::core::voice::{self, CaptureStatus};
 
 const USAGE: [(&str, &str, &str); 6] = [
@@ -223,7 +223,6 @@ pub fn poll(ui: &mut Ui) {
 
 fn apply(ui: &mut Ui) {
     let Some((_, ch)) = ui.wz.report.clone() else { return };
-    ui.clear_solo();
     if ui.apply_chain(ch, Some("Под мой голос".into()), false) {
         close(ui);
         ui.toast("Готово: настройки подобраны под твой голос");
@@ -232,13 +231,7 @@ fn apply(ui: &mut Ui) {
 
 fn compare(ui: &mut Ui) {
     let Some((_, ch)) = ui.wz.report.clone() else { return };
-    if ui.ab_b {
-        ui.slots[1] = Some(Slot { chain: ui.m.chain.clone(), name: ui.preset.clone(), dirty: ui.dirty });
-        ui.ab_b = false;
-    }
-    ui.slots[1] = Some(Slot { chain: ch, name: Some("Под мой голос".into()), dirty: true });
-    ui.switch_ab(true);
-    if ui.ab_b {
+    if ui.compare_in_b(ch, Some("Под мой голос".into())) {
         close(ui);
         ui.toast("A — как было, B — подобранное. Переключай A/B вверху и слушай");
     }

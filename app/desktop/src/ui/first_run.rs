@@ -120,7 +120,7 @@ fn body(ui: &mut Ui, cx: &mut Context<Ui>) -> Div {
             let mut g = div().grid().grid_cols(2).gap(px(8.0));
             let presets: Vec<_> = ui.chain_presets.iter().filter(|p| p.builtin).cloned().collect();
             for (i, p) in presets.into_iter().enumerate() {
-                let on = ui.preset.as_deref() == Some(p.name.as_str()) && !ui.dirty;
+                let on = ui.s.is_preset(&p.name);
                 let name = p.name.clone();
                 g = g.child(
                     div()

@@ -26,7 +26,9 @@ const RUMBLE_HZ: f32 = 40.0;
 const SHELF_RATIO: f32 = 1.2;
 /// Upper edge of the harmonic band relative to `freq_hz`.
 const TOP_RATIO: f32 = 4.0;
-const MAX_TIGHTEN_DB: f32 = 6.0;
+/// Most the bass under the note is cut at «Подтянуть низ» 100 %.
+pub const CHEST_MAX_TIGHTEN_DB: f32 = 6.0;
+const MAX_TIGHTEN_DB: f32 = CHEST_MAX_TIGHTEN_DB;
 /// Level of the 2nd and 3rd harmonic relative to the band envelope at amount 100 %.
 const K2: f64 = 0.45;
 const K3: f64 = 0.3;

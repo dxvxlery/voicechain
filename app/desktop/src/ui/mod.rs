@@ -15,7 +15,7 @@ pub mod widgets;
 pub mod wizard;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -26,12 +26,13 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, Stateful, Window,
 };
 use serde_json::{json, Value};
+use voicechain_chainstate::session::{AllToggle, Session};
 use voicechain_chainstate::ChainState;
 use voicechain_engine::AsioInfo;
 
 use crate::core::presets::PresetInfo;
 use crate::core::settings::{Mode, Settings};
-use crate::core::{AudioConfig, Control, Core, DeviceList, Event};
+use crate::core::{AudioConfig, Control, Core, DeviceList, Event, CABLE_GAIN_DB, INPUT_GAIN_DB, MONITOR_GAIN_DB};
 use live::Live;
 use model::*;
 use theme::*;
@@ -61,42 +62,16 @@ pub enum Drag {
     Viz(viz::VDrag),
 }
 
-#[derive(Clone)]
-struct Snap {
-    chain: ChainState,
-    name: Option<String>,
-    dirty: bool,
-    rack: Vec<String>,
-}
-
-impl Snap {
-    fn same_sound(&self, o: &Snap) -> bool {
-        self.rack == o.rack && serde_json::to_value(&self.chain).ok() == serde_json::to_value(&o.chain).ok()
-    }
-}
-
-#[derive(Default)]
-struct Hist {
-    undo: Vec<Snap>,
-    redo: Vec<Snap>,
-    cur: Option<Snap>,
-    pending: Option<Instant>,
-}
-
-#[derive(Clone)]
-struct Slot {
-    chain: ChainState,
-    name: Option<String>,
-    dirty: bool,
-}
-
 pub struct Ui {
     pub core: Arc<Core>,
     pub focus: FocusHandle,
     pub geo: Geo,
+    /// The chain being edited and its rack, history, A/B and solo.
+    pub s: Session,
+    /// What the window reads from `s.chain()`, rebuilt when it changes.
     pub m: Rc<Model>,
-    pub preset: Option<String>,
-    pub dirty: bool,
+    m_rev: u64,
+    loads: u64,
     pub sel: &'static str,
     pub detail: bool,
     pub live: Rc<RefCell<Live>>,
@@ -113,7 +88,6 @@ pub struct Ui {
     pub holding: bool,
     pub chain_presets: Vec<PresetInfo>,
     pub mpl: HashMap<&'static str, Vec<PresetInfo>>,
-    pub mp_active: HashMap<&'static str, String>,
     pub chip_group: Option<String>,
     chip_for: Option<String>,
     pub menu_open: bool,
@@ -121,18 +95,11 @@ pub struct Ui {
     pub name_edit: Option<NameEdit>,
     pub spec_wf: bool,
     pub wf_after: bool,
-    pub rack_removed: BTreeSet<String>,
-    pub all_off: Vec<String>,
-    hist: Hist,
-    pub ab_b: bool,
-    slots: [Option<Slot>; 2],
     pub modal: Option<Modal>,
     pub toast: Option<(String, Instant)>,
     pub drag: Option<Drag>,
     pub xr_hide_until: Option<Instant>,
     pub cable_manual: bool,
-    /// Band soloed in the EQ or the multiband.
-    pub solo: Option<(&'static str, usize)>,
     /// Macro knob values while they are being turned (the chain may read back differently).
     pub macro_v: [Option<f64>; 6],
     pub viz: viz::VizState,
@@ -150,20 +117,8 @@ pub struct Ui {
 impl Ui {
     pub fn new(core: Arc<Core>, cx: &mut Context<Self>) -> Self {
         let st = core.settings.get();
-        let m = Rc::new(Model::new(st.chain.clone()));
-        let mut rack_removed: BTreeSet<String> = BTreeSet::new();
-        match &st.rack_removed {
-            Some(r) => rack_removed.extend(r.iter().cloned()),
-            None => {
-                // First start with the rack: only the modules that are on are in the list.
-                for spec in MODS.iter() {
-                    if !m.on(spec.id) {
-                        rack_removed.insert(spec.id.to_string());
-                    }
-                }
-                core.set_rack(rack_removed.iter().cloned().collect(), st.all_off.clone());
-            }
-        }
+        let session = Session::new(&*core, st.chain.clone(), st.chain_preset.clone(), st.rack_removed.clone(), st.all_off.clone());
+        let m = Rc::new(Model::new(session.chain().clone()));
         let chain_presets = crate::core::presets::list("chain").unwrap_or_default();
         let mut mpl = HashMap::new();
         for spec in MODS.iter() {
@@ -172,8 +127,9 @@ impl Ui {
         let mut ui = Self {
             focus: cx.focus_handle(),
             geo: Rc::new(RefCell::new(HashMap::new())),
-            preset: st.chain_preset.clone(),
-            dirty: false,
+            m_rev: session.rev(),
+            loads: session.loads(),
+            s: session,
             sel: "nr",
             detail: false,
             live: Rc::new(RefCell::new(Live::new())),
@@ -189,7 +145,6 @@ impl Ui {
             holding: false,
             chain_presets,
             mpl,
-            mp_active: HashMap::new(),
             chip_group: None,
             chip_for: None,
             menu_open: false,
@@ -197,17 +152,11 @@ impl Ui {
             name_edit: None,
             spec_wf: false,
             wf_after: false,
-            all_off: st.all_off.clone(),
-            rack_removed,
-            hist: Hist::default(),
-            ab_b: false,
-            slots: [None, None],
             modal: None,
             toast: None,
             drag: None,
             xr_hide_until: None,
             cable_manual: false,
-            solo: None,
             macro_v: [None; 6],
             viz: viz::VizState::default(),
             viz_geo: Default::default(),
@@ -222,12 +171,16 @@ impl Ui {
             st,
             core,
         };
-        ui.hist.cur = Some(ui.snap());
         ui.engine_status();
         ui.load_devices();
         if !ui.st.setup_done {
             ui.modal = Some(Modal::FirstRun);
         }
+        let bad = spec_mismatches();
+        for e in &bad {
+            crate::core::settings::log(&format!("ui: {e}"));
+        }
+        debug_assert!(bad.is_empty(), "the window's tables do not match the chain: {bad:?}");
         let issues = ui.core.settings.take_issues();
         if !issues.is_empty() {
             ui.toast_for(issues.join(" · "), 10.0);
@@ -268,9 +221,9 @@ impl Ui {
     /// Picks up what changed while the window was closed.
     fn resync(&mut self) {
         self.st = self.core.settings.get();
-        let chain = self.st.chain.clone();
-        self.set_model(chain);
-        self.preset = self.st.chain_preset.clone();
+        let (chain, preset) = (self.st.chain.clone(), self.st.chain_preset.clone());
+        self.s.resync(&*self.core, chain, preset);
+        self.sync();
         self.bypass = self.core.bypass();
         self.muted = self.core.cable_muted();
         self.engine_status();
@@ -293,13 +246,9 @@ impl Ui {
                 Event::Devices => self.load_devices(),
                 Event::Warning(t) => self.toast(t.clone()),
                 Event::State => {
-                    self.clear_solo();
-                    let s = self.core.settings.get();
-                    self.set_model(s.chain.clone());
-                    self.mp_active.clear();
-                    self.preset = s.chain_preset.clone();
-                    self.dirty = s.chain_preset.is_none();
-                    self.hist_mark();
+                    let st = self.core.settings.get();
+                    self.s.replaced_outside(&*self.core, st.chain, st.chain_preset, Instant::now());
+                    self.sync();
                 }
                 Event::Controls => {
                     if !self.holding {
@@ -310,7 +259,7 @@ impl Ui {
                 Event::Presets => {
                     self.chain_presets = crate::core::presets::list("chain").unwrap_or_default();
                     if let Some(p) = self.core.settings.get().chain_preset {
-                        self.preset = Some(p);
+                        self.s.named(p);
                     }
                 }
             }
@@ -336,11 +285,7 @@ impl Ui {
             let (i, h, cb) = (if fresh { l.in_l } else { -120.0 }, if fresh && hp_on { l.hp_l } else { -120.0 }, if fresh && cb_on { l.cb_l } else { -120.0 });
             self.mtr = [l.meter(0, i, dt), l.meter(1, h, dt), l.meter(2, cb, dt), l.meter(3, i, dt), l.meter(4, h, dt)];
         }
-        if let Some(t) = self.hist.pending
-            && now >= t
-        {
-            self.hist_commit();
-        }
+        self.s.tick(now);
         if let Some((_, until)) = &self.toast
             && now >= *until
         {
@@ -351,10 +296,9 @@ impl Ui {
         }
         self.refm.poll(&self.core, now);
         if self.refm.take_dirty() {
-            self.set_model(self.core.chain());
-            self.mp_active.remove("refeq");
-            self.dirty = true;
-            self.hist_mark();
+            let chain = self.core.chain();
+            self.s.edited_outside(&*self.core, chain, "refeq", now);
+            self.sync();
         }
         cx.notify();
     }
@@ -386,43 +330,40 @@ impl Ui {
         self.toast = Some((t.into(), Instant::now() + Duration::from_secs_f64(secs)));
     }
 
-    // ---------- the chain ----------
+    // ---------- the chain (its rules live in `Session`) ----------
 
-    pub fn set_model(&mut self, chain: ChainState) {
-        self.m = Rc::new(Model::new(chain));
-        // A module a preset switched on is back in the rack for good.
-        let mut changed = false;
-        for spec in MODS.iter() {
-            if self.m.on(spec.id) && self.rack_removed.remove(spec.id) {
-                changed = true;
-            }
+    /// Rebuilds what the window reads from the chain once the session changed it.
+    fn sync(&mut self) {
+        if self.m_rev != self.s.rev() {
+            self.m_rev = self.s.rev();
+            self.m = Rc::new(Model::new(self.s.chain().clone()));
         }
-        if changed {
-            self.save_rack();
+        if self.loads != self.s.loads() {
+            self.loads = self.s.loads();
+            self.macro_v = [None; 6];
         }
     }
 
-    fn save_rack(&self) {
-        self.core.set_rack(self.rack_removed.iter().cloned().collect(), self.all_off.clone());
+    /// Runs one session call against the app's store; an error becomes a toast.
+    fn ses<T>(&mut self, f: impl FnOnce(&mut Session, &Core, Instant) -> Result<T, String>) -> Option<T> {
+        let r = f(&mut self.s, &self.core, Instant::now());
+        self.sync();
+        r.map_err(|e| self.toast(e)).ok()
+    }
+
+    /// The rate the engine runs at (48 kHz until it reports one).
+    pub fn rate(&self) -> f64 {
+        let r = self.live.borrow().sr;
+        if r > 1000.0 { r } else { 48_000.0 }
     }
 
     pub fn in_rack(&self, id: &str) -> bool {
-        self.m.on(id) || !self.rack_removed.contains(id)
+        self.s.in_rack(id)
     }
 
     /// Edits the chain; `module` is the module edited (its preset chip is no longer active).
     pub fn edit(&mut self, module: Option<&'static str>, f: impl FnOnce(&mut ChainState) -> Result<(), String>) {
-        match self.core.edit_chain(None, f) {
-            Ok(ch) => {
-                self.set_model(ch);
-                if let Some(id) = module {
-                    self.mp_active.remove(id);
-                }
-                self.dirty = true;
-                self.hist_mark();
-            }
-            Err(e) => self.toast(e),
-        }
+        self.ses(|s, c, now| s.edit(c, module, now, f));
     }
 
     pub fn set_param(&mut self, id: &'static str, key: &str, v: Value) {
@@ -431,50 +372,16 @@ impl Ui {
     }
 
     pub fn set_on(&mut self, id: &'static str, on: bool) {
-        if !on {
-            self.unsolo(id);
-        }
         self.edit(Some(id), |c| c.set_enabled(id, on));
     }
 
     pub fn set_post_tone(&mut self, want: bool) {
-        if want == self.m.post_tone() {
-            return;
-        }
-        match self.core.edit_chain(None, |c| {
-            c.post_tone = want;
-            Ok(())
-        }) {
-            Ok(ch) => {
-                self.set_model(ch);
-                self.preset = None;
-                self.dirty = true;
-                self.hist_mark();
-            }
-            Err(e) => self.toast(e),
-        }
-    }
-
-    /// A whole chain from outside the knobs (preset, A/B, undo): replaces the model and forgets solo.
-    fn chain_loaded(&mut self, ch: ChainState, name: Option<Option<String>>) {
-        self.clear_solo();
-        self.set_model(ch);
-        self.mp_active.clear();
-        self.macro_v = [None; 6];
-        if let Some(n) = name {
-            self.preset = n;
-            self.dirty = false;
-        }
+        self.ses(|s, c, now| s.set_post_tone(c, want, now));
     }
 
     pub fn load_chain_preset(&mut self, name: &str) {
-        match self.core.load_preset("chain", name) {
-            Ok(ch) => {
-                self.chain_loaded(ch, Some(Some(name.to_string())));
-                self.hist_mark();
-                self.toast(format!("Пресет «{name}»"));
-            }
-            Err(e) => self.toast(e),
+        if self.ses(|s, c, now| s.load_chain_preset(c, name, now)).is_some() {
+            self.toast(format!("Пресет «{name}»"));
         }
     }
 
@@ -482,26 +389,16 @@ impl Ui {
         match self.core.save_preset("chain", name) {
             Ok(list) => {
                 self.chain_presets = list;
-                self.preset = Some(name.trim().to_string());
-                self.dirty = false;
+                self.s.saved_chain_preset(name);
                 self.toast(format!("Сохранено как «{}»", name.trim()));
             }
             Err(e) => self.toast(e),
         }
     }
 
-    pub fn load_module_preset(&mut self, id: &'static str, name: &str, builtin: bool) {
-        match self.core.load_preset(id, name) {
-            Ok(ch) => {
-                let _ = builtin;
-                self.unsolo(id);
-                self.set_model(ch);
-                self.mp_active.insert(id, name.to_string());
-                self.dirty = true;
-                self.hist_mark();
-                self.toast(format!("{}: «{name}»", spec(id).name));
-            }
-            Err(e) => self.toast(e),
+    pub fn load_module_preset(&mut self, id: &'static str, name: &str) {
+        if self.ses(|s, c, now| s.load_module_preset(c, id, name, now)).is_some() {
+            self.toast(format!("{}: «{name}»", spec(id).name));
         }
     }
 
@@ -509,7 +406,7 @@ impl Ui {
         match self.core.save_preset(id, name) {
             Ok(list) => {
                 self.mpl.insert(id, list);
-                self.mp_active.insert(id, name.trim().to_string());
+                self.s.saved_module_preset(id, name);
                 self.toast(format!("Сохранено: «{}»", name.trim()));
             }
             Err(e) => self.toast(e),
@@ -517,35 +414,30 @@ impl Ui {
     }
 
     pub fn preset_label(&self) -> String {
-        self.preset.clone().unwrap_or_else(|| "Свои настройки".into())
+        self.s.preset().map(String::from).unwrap_or_else(|| "Свои настройки".into())
     }
 
     // ---------- solo ----------
 
     pub fn set_solo(&mut self, id: &'static str, band: Option<usize>) {
-        let v = match band {
-            Some(i) => json!(i),
-            None => Value::Null,
-        };
-        match self.core.set_solo(id, &v) {
-            Ok(()) => {
-                self.solo = band.map(|i| (id, i));
-            }
-            Err(e) => self.toast(e),
-        }
+        self.ses(|s, c, _| s.set_solo(c, id, band));
+    }
+
+    /// Alt + hold on a graph: that band alone while the button is down.
+    pub fn hold_solo(&mut self, id: &'static str, band: usize) {
+        self.ses(|s, c, _| s.hold_solo(c, id, band));
+    }
+
+    pub fn release_solo(&mut self, id: &'static str) {
+        self.ses(|s, c, _| s.release_solo(c, id));
     }
 
     pub fn unsolo(&mut self, id: &str) {
-        if self.solo.is_some_and(|(s, _)| s == id) {
-            self.clear_solo();
-        }
+        self.s.unsolo(&*self.core, id);
     }
 
     pub fn clear_solo(&mut self) {
-        if self.solo.take().is_some() || self.viz.alt_solo.is_some() {
-            self.core.clear_solo();
-        }
-        self.viz.alt_solo = None;
+        self.s.clear_solo(&*self.core);
     }
 
     // ---------- rack ----------
@@ -559,8 +451,9 @@ impl Ui {
     }
 
     pub fn remove_module(&mut self, id: &'static str) {
-        self.rack_removed.insert(id.to_string());
-        self.save_rack();
+        if self.ses(|s, c, now| s.remove_module(c, id, now)).is_none() {
+            return;
+        }
         if self.sel == id {
             let next = chain_rows(&self.m).into_iter().flat_map(|r| r.ids).find(|x| *x != id && self.in_rack(x));
             if let Some(n) = next {
@@ -568,156 +461,59 @@ impl Ui {
                 self.sel = n;
             }
         }
-        if self.m.on(id) {
-            self.set_on(id, false);
-        } else {
-            self.hist_mark();
-        }
         self.toast(format!("{} убран из цепочки. Вернуть — «Добавить модуль»", spec(id).name));
     }
 
     pub fn add_module(&mut self, id: &'static str) {
-        self.rack_removed.remove(id);
-        self.save_rack();
         self.modal = None;
-        if !self.m.on(id) {
-            self.set_on(id, true);
-        }
+        self.ses(|s, c, now| s.add_module(c, id, now));
         self.select_module(id);
     }
 
     pub fn all_toggle(&mut self) {
-        let on: Vec<&'static str> = MODS.iter().map(|m| m.id).filter(|id| self.m.on(id)).collect();
-        if !on.is_empty() {
-            self.all_off = on.iter().map(|s| s.to_string()).collect();
-            self.clear_solo();
-            let ids = on.clone();
-            self.edit(None, move |c| ids.iter().try_for_each(|id| c.set_enabled(id, false)));
-            self.save_rack();
-            self.toast(format!("Все модули выключены. «Вернуть» включит {}", on.len()));
-        } else {
-            let ids: Vec<&'static str> = self.all_off.iter().filter_map(|s| MODS.iter().find(|m| m.id == s).map(|m| m.id)).collect();
-            if ids.is_empty() {
-                return;
-            }
-            self.all_off.clear();
-            let list = ids.clone();
-            self.edit(None, move |c| list.iter().try_for_each(|id| c.set_enabled(id, true)));
-            self.save_rack();
-            self.toast(format!("Снова работают: {}", ids.iter().map(|id| spec(id).name).collect::<Vec<_>>().join(", ")));
+        match self.ses(|s, c, now| s.all_toggle(c, now)) {
+            Some(AllToggle::Off(n)) => self.toast(format!("Все модули выключены. «Вернуть» включит {n}")),
+            Some(AllToggle::On(ids)) => self.toast(format!("Снова работают: {}", ids.iter().map(|id| spec(id).name).collect::<Vec<_>>().join(", "))),
+            _ => {}
         }
     }
 
     // ---------- undo / redo ----------
 
-    fn snap(&self) -> Snap {
-        Snap { chain: self.m.chain.clone(), name: self.preset.clone(), dirty: self.dirty, rack: self.rack_removed.iter().cloned().collect() }
-    }
-
-    pub fn hist_mark(&mut self) {
-        self.hist.pending = Some(Instant::now() + Duration::from_millis(400));
-    }
-
-    fn hist_commit(&mut self) {
-        self.hist.pending = None;
-        let s = self.snap();
-        if let Some(cur) = self.hist.cur.take() {
-            // Only the sound and the rack make a step; a new preset name alone does not.
-            if !s.same_sound(&cur) {
-                self.hist.undo.push(cur);
-                if self.hist.undo.len() > 60 {
-                    self.hist.undo.remove(0);
-                }
-                self.hist.redo.clear();
-            }
-        }
-        self.hist.cur = Some(s);
-    }
-
     pub fn can_undo(&self) -> bool {
-        !self.hist.undo.is_empty() || self.hist.pending.is_some()
+        self.s.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.hist.redo.is_empty()
+        self.s.can_redo()
     }
 
     pub fn hist_go(&mut self, back: bool) {
-        if self.hist.pending.is_some() {
-            self.hist_commit();
-        }
-        let s = if back { self.hist.undo.pop() } else { self.hist.redo.pop() };
-        let Some(s) = s else {
-            self.toast(if back { "Отменять нечего" } else { "Повторять нечего" });
-            return;
-        };
-        let was = self.hist.cur.clone().unwrap_or_else(|| self.snap());
-        match self.core.set_chain(s.chain.clone(), s.name.clone()) {
-            Ok(ch) => {
-                if back {
-                    self.hist.redo.push(was);
-                } else {
-                    self.hist.undo.push(was);
-                }
-                self.rack_removed = s.rack.iter().cloned().collect();
-                self.save_rack();
-                self.chain_loaded(ch, Some(s.name.clone()));
-                self.dirty = s.dirty;
-                self.hist.cur = Some(self.snap());
-                self.toast(if back { "Отменено" } else { "Повторено" });
-            }
-            Err(e) => {
-                if back {
-                    self.hist.undo.push(s);
-                } else {
-                    self.hist.redo.push(s);
-                }
-                self.toast(e);
-            }
+        match self.ses(|s, c, _| s.step(c, back)) {
+            Some(true) => self.toast(if back { "Отменено" } else { "Повторено" }),
+            Some(false) => self.toast(if back { "Отменять нечего" } else { "Повторять нечего" }),
+            None => {}
         }
     }
 
     // ---------- A/B ----------
 
     pub fn switch_ab(&mut self, to_b: bool) {
-        if to_b == self.ab_b {
-            return;
-        }
-        let from = self.ab_b as usize;
-        let to = to_b as usize;
-        let here = Slot { chain: self.m.chain.clone(), name: self.preset.clone(), dirty: self.dirty };
-        let fresh = self.slots[to].is_none();
-        self.slots[from] = Some(here.clone());
-        let target = self.slots[to].clone().unwrap_or(here);
-        match self.core.set_chain(target.chain.clone(), target.name.clone()) {
-            Ok(ch) => {
-                self.slots[to] = Some(target.clone());
-                self.ab_b = to_b;
-                self.chain_loaded(ch, Some(target.name.clone()));
-                self.dirty = target.dirty;
-                self.hist_mark();
-                let n = if to_b { "B" } else { "A" };
-                self.toast(if fresh { format!("Вариант {n} — копия, меняй и сравнивай") } else { format!("Вариант {n}") });
-            }
-            Err(e) => self.toast(e),
+        if let Some(Some(fresh)) = self.ses(|s, c, now| s.switch_ab(c, to_b, now)) {
+            let n = if to_b { "B" } else { "A" };
+            self.toast(if fresh { format!("Вариант {n} — копия, меняй и сравнивай") } else { format!("Вариант {n}") });
         }
     }
 
     // ---------- applying a whole chain (wizard) ----------
 
     pub fn apply_chain(&mut self, chain: ChainState, name: Option<String>, dirty: bool) -> bool {
-        match self.core.set_chain(chain, name.clone()) {
-            Ok(ch) => {
-                self.chain_loaded(ch, Some(name));
-                self.dirty = dirty;
-                self.hist_mark();
-                true
-            }
-            Err(e) => {
-                self.toast(e);
-                false
-            }
-        }
+        self.ses(|s, c, now| s.apply(c, chain, name, dirty, now)).is_some()
+    }
+
+    /// The current chain becomes A, `chain` becomes B and plays.
+    pub fn compare_in_b(&mut self, chain: ChainState, name: Option<String>) -> bool {
+        self.ses(|s, c, now| s.compare_in_b(c, chain, name, now)).is_some()
     }
 
     // ---------- audio settings ----------
@@ -742,6 +538,7 @@ impl Ui {
     }
 
     pub fn set_ctl(&mut self, c: Control) {
+        let c = c.clamped();
         self.core.set_control(c);
         match c {
             Control::MonitorEnabled(v) => self.st.monitor_enabled = v,
@@ -749,9 +546,9 @@ impl Ui {
             Control::CableEnabled(v) => self.st.cable_enabled = v,
             Control::CableMuted(v) => self.muted = v,
             Control::Bypass(v) => self.bypass = v,
-            Control::InputGainDb(v) => self.st.input_gain_db = v.clamp(-12.0, 24.0),
-            Control::MonitorGainDb(v) => self.st.monitor_gain_db = v.clamp(-60.0, 24.0),
-            Control::CableGainDb(v) => self.st.cable_gain_db = v.clamp(-60.0, 12.0),
+            Control::InputGainDb(v) => self.st.input_gain_db = v,
+            Control::MonitorGainDb(v) => self.st.monitor_gain_db = v,
+            Control::CableGainDb(v) => self.st.cable_gain_db = v,
             Control::MonitorAudition(_) => {}
         }
     }
@@ -805,9 +602,9 @@ impl Ui {
                 let mc = &MACROS[i];
                 p(false, mc.min, mc.max, self.macro_v[i].unwrap_or_else(|| macro_read(&self.m, i)), mc.def, mc.bipolar)
             }
-            Target::InGain => TInfo { step: 0.5, ..p(false, -12.0, 24.0, self.st.input_gain_db as f64, 0.0, false) },
-            Target::HpVol => TInfo { step: 0.5, ..p(false, -40.0, 24.0, self.st.monitor_gain_db as f64, -6.0, false) },
-            Target::CbVol => TInfo { step: 0.5, ..p(false, -40.0, 6.0, self.st.cable_gain_db as f64, 0.0, false) },
+            Target::InGain => TInfo { step: 0.5, ..p(false, INPUT_GAIN_DB.0 as f64, INPUT_GAIN_DB.1 as f64, self.st.input_gain_db as f64, 0.0, false) },
+            Target::HpVol => TInfo { step: 0.5, ..p(false, MONITOR_GAIN_DB.0 as f64, MONITOR_GAIN_DB.1 as f64, self.st.monitor_gain_db as f64, -6.0, false) },
+            Target::CbVol => TInfo { step: 0.5, ..p(false, CABLE_GAIN_DB.0 as f64, CABLE_GAIN_DB.1 as f64, self.st.cable_gain_db as f64, 0.0, false) },
             Target::Wz => TInfo { step: 1.0, ..p(false, 0.0, 100.0, self.wz.strength, 70.0, false) },
         }
     }
@@ -821,8 +618,7 @@ impl Ui {
             }
             Target::Macro(i) => {
                 self.macro_v[i] = Some(v);
-                let m = self.m.clone();
-                self.edit(Some(MACROS[i].module), move |c| macro_apply(c, &m, i, v));
+                self.edit(Some(MACROS[i].module), move |c| macro_apply(c, i, v));
             }
             Target::InGain => self.set_ctl(Control::InputGainDb(v as f32)),
             Target::HpVol => self.set_ctl(Control::MonitorGainDb(v as f32)),
@@ -1000,7 +796,7 @@ impl Ui {
     // ---------- header ----------
 
     fn header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.dirty;
+        let dirty = self.s.dirty();
         let undo = self.can_undo();
         let redo = self.can_redo();
         let preset_btn = div()
@@ -1092,11 +888,11 @@ impl Ui {
         let ab = seg(
             "abSeg",
             vec![
-                seg_item("A", !self.ab_b, act(|ui, _, cx| {
+                seg_item("A", !self.s.on_b(), act(|ui, _, cx| {
                     ui.switch_ab(false);
                     cx.notify()
                 })),
-                seg_item("B", self.ab_b, act(|ui, _, cx| {
+                seg_item("B", self.s.on_b(), act(|ui, _, cx| {
                     ui.switch_ab(true);
                     cx.notify()
                 })),
@@ -1172,7 +968,7 @@ impl Ui {
     }
 
     fn preset_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cur = self.preset.clone();
+        let cur = self.s.preset().map(String::from);
         let item = |key: SharedString, name: String, desc: String, is_cur: bool, own: bool, a: Act, cx: &mut Context<Self>| {
             div()
                 .id(key)
@@ -1244,8 +1040,8 @@ impl Ui {
                 false,
                 false,
                 act(|ui, w, cx| {
-                    let builtin_named = ui.chain_presets.iter().any(|p| p.builtin && Some(&p.name) == ui.preset.as_ref());
-                    let def = if ui.dirty || ui.preset.is_none() || builtin_named { Ui::free_name(&ui.chain_presets, "Мой голос") } else { ui.preset_label() };
+                    let builtin_named = ui.chain_presets.iter().any(|p| p.builtin && Some(p.name.as_str()) == ui.s.preset());
+                    let def = if ui.s.dirty() || ui.s.preset().is_none() || builtin_named { Ui::free_name(&ui.chain_presets, "Мой голос") } else { ui.preset_label() };
                     ui.start_name("chain", def, w, cx);
                 }),
                 cx,

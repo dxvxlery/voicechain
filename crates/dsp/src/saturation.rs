@@ -5,7 +5,7 @@ use crate::oversample::oversampled_module;
 use crate::Module;
 
 const MAX_DRIVE_DB: f32 = 24.0;
-pub(crate) const TUBE_BIAS: f64 = 0.25;
+pub const TUBE_BIAS: f64 = 0.25;
 const TILT_HZ: f32 = 1500.0;
 const TILT_DB: f32 = 6.0;
 const DC_HZ: f64 = 10.0;

@@ -3,8 +3,9 @@
 use serde_json::{json, Value};
 
 use crate::chain::{is_module, ChainState};
+use crate::macros::Macro;
 
-/// The six «quick setup» sliders behind the macro chain presets (the UI's sliders use the same formulas).
+/// The six «quick setup» sliders behind the macro chain presets (see [`Macro`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct Macros {
     nr: f32,
@@ -24,34 +25,9 @@ const CHAIN: [(&str, &str, Macros); 5] = [
 ];
 
 fn apply_macros(chain: &mut ChainState, m: &Macros) {
-    let v = |x: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { 0.0 };
-    let (nr, gate, tone, comp, deess, sat) = (
-        v(m.nr, 0.0, 100.0),
-        v(m.gate, 0.0, 100.0),
-        v(m.tone, -100.0, 100.0),
-        v(m.comp, 0.0, 100.0),
-        v(m.deess, 0.0, 100.0),
-        v(m.sat, 0.0, 100.0),
-    );
-    chain.nr.enabled = nr > 0.0;
-    chain.nr.amt = nr;
-    chain.gate.enabled = gate > 0.0;
-    chain.gate.thr = -80.0 + gate * 0.5;
-    chain.gate.range = -(10.0 + gate * 0.4);
-    chain.eq.enabled = true;
-    chain.eq.bands[0].g = -tone * 0.03;
-    chain.eq.bands[2].g = tone * 0.06;
-    chain.eq.bands[3].g = tone * 0.05;
-    chain.comp.enabled = comp > 0.0;
-    chain.comp.thr = -6.0 - comp * 0.3;
-    chain.comp.ratio = 1.2 + comp * 0.06;
-    chain.comp.makeup = ((-chain.comp.thr * (1.0 - 1.0 / chain.comp.ratio) * 0.5) * 10.0).round() / 10.0;
-    chain.deess.enabled = deess > 0.0;
-    chain.deess.range = -deess * 0.15;
-    chain.deess.thr = -12.0 - deess * 0.25;
-    chain.sat.enabled = sat > 0.0;
-    chain.sat.drive = sat;
-    chain.sat.mix = 30.0 + sat * 0.5;
+    for (mac, v) in Macro::ALL.into_iter().zip([m.nr, m.gate, m.tone, m.comp, m.deess, m.sat]) {
+        mac.apply(chain, v);
+    }
 }
 
 /// Full chains that macros cannot express: (name, description, builder).

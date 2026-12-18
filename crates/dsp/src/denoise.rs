@@ -559,7 +559,21 @@ pub struct Denoise {
 }
 
 fn spectral_size(ms: f32, sample_rate: f32) -> usize {
-    ((ms * 0.001 * sample_rate).round() as usize).next_power_of_two()
+    ((ms * 0.001 * sample_rate).round() as usize).next_power_of_two().max(64)
+}
+
+/// The delay a denoiser mode adds at `sample_rate`, in samples. The denoiser itself reports
+/// its latency from here, so the window can show the same number without running it.
+pub fn denoise_latency_samples(mode: NrMode, sample_rate: f32) -> usize {
+    let sr = clamp_or(sample_rate, 8_000.0, 768_000.0, 48_000.0);
+    match mode {
+        NrMode::Instant => 0,
+        NrMode::Lookahead => ((LOOK_MS * 0.001 * sr / CTRL as f32).ceil() as usize).max(1) * CTRL,
+        NrMode::Clean => spectral_size(SPECTRAL_CLEAN_MS, sr),
+        NrMode::Studio => spectral_size(SPECTRAL_STUDIO_MS, sr),
+        NrMode::Neural if DeepFilter::available() && (sr - DF_RATE).abs() < 1.0 => DF_LATENCY,
+        NrMode::Neural => spectral_size(SPECTRAL_STUDIO_MS, sr),
+    }
 }
 
 impl Denoise {
@@ -968,14 +982,7 @@ impl Module for Denoise {
 
 impl Denoise {
     fn mode_latency(&self, mode: NrMode) -> usize {
-        match mode {
-            NrMode::Instant => 0,
-            NrMode::Lookahead => self.look_delay.len(),
-            NrMode::Clean => self.clean.latency(),
-            NrMode::Studio => self.studio.latency(),
-            NrMode::Neural if self.deep_usable() => DF_LATENCY,
-            NrMode::Neural => self.studio.latency(),
-        }
+        denoise_latency_samples(mode, self.sample_rate)
     }
 
     /// Takes the mode in `self.mode` into use, with its delay lines cleared.

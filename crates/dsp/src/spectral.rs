@@ -194,10 +194,6 @@ impl Spectral {
     }
 
     /// The delay: one frame.
-    pub fn latency(&self) -> usize {
-        self.n
-    }
-
     pub fn reset(&mut self) {
         self.input.iter_mut().for_each(|v| *v = 0.0);
         self.output.iter_mut().for_each(|v| *v = 0.0);

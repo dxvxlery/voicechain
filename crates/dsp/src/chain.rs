@@ -86,6 +86,41 @@ impl Stage {
     ];
 }
 
+/// The order the stages run in, for the two order switches of [`ChainParams`]. The limiter is
+/// always last (the output gain sits right before it). The window draws its rack from this
+/// same list, so what is shown is what is heard.
+pub fn stage_order(tone_after_dynamics: bool, denoise_after_dynamics: bool) -> [Stage; STAGES] {
+    use Stage::*;
+    let mut out = [Limiter; STAGES];
+    let mut n = 0;
+    let mut put = |list: &[Stage]| {
+        for &s in list {
+            out[n] = s;
+            n += 1;
+        }
+    };
+    // Denoise must see ungated pauses, otherwise it learns the gated floor as noise.
+    put(&[HighPass, Mic]);
+    if !denoise_after_dynamics {
+        put(&[Denoise]);
+    }
+    put(&[Gate, Breath, Leveler, Resonance]);
+    if !tone_after_dynamics {
+        put(&[DeEsser, Match, Eq, DynEq]);
+    }
+    put(&[Compressor, Multiband, Parallel]);
+    if tone_after_dynamics {
+        put(&[Match, Eq, DynEq, DeEsser]);
+    }
+    put(&[Chest, Clarity, Exciter, MultiSat]);
+    if denoise_after_dynamics {
+        put(&[Denoise]);
+    }
+    put(&[Saturation, Limiter]);
+    debug_assert_eq!(n, STAGES);
+    out
+}
+
 /// `output_gain_db` sits before the limiter so the ceiling still holds.
 /// `tone_after_dynamics` moves the EQ and the de-esser after the compressors (EQ → de-esser
 /// right before the exciter), as broadcast racks do, so the compression does not even out
@@ -423,6 +458,19 @@ macro_rules! slots {
                 $(self.$field.reset();)*
             }
 
+            fn process_stage(&mut self, stage: Stage, buf: &mut [f32]) {
+                match stage {
+                    $(Stage::$stage => self.$field.process(buf),)*
+                }
+            }
+
+            /// The delay one stage adds right now, samples (0 while it is bypassed).
+            pub fn stage_latency_samples(&self, stage: Stage) -> usize {
+                match stage {
+                    $(Stage::$stage => self.$field.latency_samples(),)*
+                }
+            }
+
             fn slots_latency(&self) -> usize {
                 0 $(+ self.$field.latency_samples())*
             }
@@ -492,8 +540,9 @@ pub struct Chain {
     pub match_eq: Slot<MatchEq>,
     pub multi_sat: Slot<MultiSat>,
     meters: Arc<Meters>,
-    /// The order in use: (tone after dynamics, denoise after dynamics).
+    /// The order in use: (tone after dynamics, denoise after dynamics), and its stages.
     order_active: (bool, bool),
+    order: [Stage; STAGES],
     order_gain: f32,
     order_step: f32,
 }
@@ -527,6 +576,7 @@ impl Chain {
             multi_sat: Slot::new(MultiSat::new(sample_rate), sample_rate),
             meters: Arc::new(Meters::default()),
             order_active: (false, false),
+            order: stage_order(false, false),
             order_gain: 1.0,
             order_step: 1.0,
         };
@@ -566,7 +616,7 @@ impl Chain {
     pub fn reset(&mut self) {
         self.input_gain.snap();
         self.output_gain.snap();
-        self.order_active = self.wanted_order();
+        self.set_order(self.wanted_order());
         self.order_gain = 1.0;
         self.slots_reset();
     }
@@ -580,6 +630,11 @@ impl Chain {
     /// Whether the noise reduction currently runs after the compressors.
     pub fn denoise_after_dynamics(&self) -> bool {
         self.order_active.1
+    }
+
+    fn set_order(&mut self, o: (bool, bool)) {
+        self.order_active = o;
+        self.order = stage_order(o.0, o.1);
     }
 
     fn wanted_order(&self) -> (bool, bool) {
@@ -597,51 +652,10 @@ impl Chain {
         Arc::clone(&self.meters)
     }
 
-    pub fn process(&mut self, buf: &mut [f32]) {
-        if buf.is_empty() {
-            return;
-        }
-        for x in buf.iter_mut() {
-            let v = if x.is_finite() { x.clamp(-INPUT_CLAMP, INPUT_CLAMP) } else { 0.0 };
-            *x = v * self.input_gain.next();
-        }
-
-        // Denoise must see ungated pauses, otherwise it learns the gated floor as noise.
-        self.high_pass.process(buf);
-        self.mic.process(buf);
-        let (post, nr_post) = self.order_active;
-        if !nr_post {
-            self.denoise.process(buf);
-        }
-        self.gate.process(buf);
-        self.breath.process(buf);
-        self.leveler.process(buf);
-        self.resonance.process(buf);
-        if !post {
-            self.de_esser.process(buf);
-            self.match_eq.process(buf);
-            self.eq.process(buf);
-            self.dyn_eq.process(buf);
-        }
-        self.compressor.process(buf);
-        self.multiband.process(buf);
-        self.parallel.process(buf);
-        if post {
-            self.match_eq.process(buf);
-            self.eq.process(buf);
-            self.dyn_eq.process(buf);
-            self.de_esser.process(buf);
-        }
-        self.chest.process(buf);
-        self.clarity.process(buf);
-        self.exciter.process(buf);
-        self.multi_sat.process(buf);
-        if nr_post {
-            self.denoise.process(buf);
-        }
-        self.saturation.process(buf);
+    /// Output gain, plus the dip that hides an order switch: fade out, swap, fade back in.
+    fn output_and_order_fade(&mut self, buf: &mut [f32]) {
         let want_order = self.wanted_order();
-        let switching = (post, nr_post) != want_order;
+        let switching = self.order_active != want_order;
         if switching || self.order_gain < 1.0 {
             let want = if switching { 0.0 } else { 1.0 };
             for x in buf.iter_mut() {
@@ -653,14 +667,31 @@ impl Chain {
                 *x *= self.output_gain.next() * self.order_gain;
             }
             if switching && self.order_gain == 0.0 {
-                self.order_active = want_order;
+                self.set_order(want_order);
             }
         } else {
             for x in buf.iter_mut() {
                 *x *= self.output_gain.next();
             }
         }
-        self.limiter.process(buf);
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        if buf.is_empty() {
+            return;
+        }
+        for x in buf.iter_mut() {
+            let v = if x.is_finite() { x.clamp(-INPUT_CLAMP, INPUT_CLAMP) } else { 0.0 };
+            *x = v * self.input_gain.next();
+        }
+
+        let order = self.order;
+        for stage in order {
+            if stage == Stage::Limiter {
+                self.output_and_order_fade(buf);
+            }
+            self.process_stage(stage, buf);
+        }
 
         for stage in Stage::ALL {
             self.meters.gain_reduction_db[stage as usize].store(self.gain_reduction_db(stage));

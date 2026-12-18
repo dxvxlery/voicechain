@@ -9,6 +9,12 @@ const HF_HZ: f32 = 2000.0;
 const LF_LO_HZ: f32 = 150.0;
 const LF_HI_HZ: f32 = 1000.0;
 const ENV_MS: f32 = 12.0;
+
+/// How far below the recent speech level a sound still counts as speech, dB, for a
+/// sensitivity of 0–1: more sensitive means a smaller gap, so quieter sounds count as breaths.
+pub fn speech_gap_db(sensitivity: f32) -> f32 {
+    24.0 - 14.0 * sensitivity
+}
 const ZC_MS: f32 = 25.0;
 const MAX_AMOUNT_DB: f32 = 30.0;
 /// Speech level falls this fast in pauses, so a long silence slowly lowers the reference.
@@ -165,7 +171,7 @@ impl Breath {
         }
         self.speech_db = self.speech_db.max(self.floor_db + 18.0);
 
-        let gap_db = 24.0 - 14.0 * s;
+        let gap_db = speech_gap_db(s);
         let loud = full_db > self.speech_db - gap_db;
         if loud {
             self.since_loud = 0.0;

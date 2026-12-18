@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use gpui::{CursorStyle, Modifiers, Window};
 use serde_json::json;
-use voicechain_dsp::match_centres;
+use voicechain_dsp::saturation::TUBE_BIAS;
+use voicechain_dsp::{match_centres, speech_gap_db};
 
 use super::live::{fb, fin, Live, HN};
 use super::model::*;
@@ -62,7 +63,6 @@ pub struct VizState {
     pub xo_drag: Option<usize>,
     pub lev_floor: bool,
     /// Alt + hold on a band: the solo to go back to.
-    pub alt_solo: Option<Option<usize>>,
     pub cursor: CursorStyle,
 }
 
@@ -80,7 +80,6 @@ impl Default for VizState {
             wf_hov: -1,
             xo_drag: None,
             lev_floor: false,
-            alt_solo: None,
             cursor: CursorStyle::Arrow,
         }
     }
@@ -263,7 +262,7 @@ fn solo_shade(p: &mut Painter, w: f64, h: f64, x1: f64, x2: f64, col: u32, text:
 
 fn eq_solo_range(m: &Model, i: usize) -> (f64, f64) {
     let f = m.bv("eq", i, "f");
-    match EQ_TYPES[i] {
+    match eq_type(i) {
         "ls" => (FMIN, f),
         "hs" => (f, FMAX),
         _ => {
@@ -397,12 +396,12 @@ fn msat_hit(m: &Model, x: f64, w: f64) -> i32 {
 }
 
 fn breath_thr(m: &Model, l: &Live) -> f64 {
-    l.breath_ref() - (24.0 - 14.0 * m.v("breath", "sens") / 100.0)
+    l.breath_ref() - speech_gap_db((m.v("breath", "sens") / 100.0) as f32) as f64
 }
 
 fn sat_shape(mode: &str, x: f64) -> f64 {
     match mode {
-        "tube" => (x + 0.3).tanh() - 0.3f64.tanh(),
+        "tube" => (x + TUBE_BIAS).tanh() - TUBE_BIAS.tanh(),
         "hard" => x.clamp(-1.0, 1.0),
         _ => x.tanh(),
     }
@@ -1308,9 +1307,6 @@ pub fn toggle_band(ui: &mut Ui, id: &'static str, i: usize) {
 
 impl Ui {
     pub fn tset_band_on(&mut self, id: &'static str, i: usize, on: bool) {
-        if !on && self.solo == Some((id, i)) {
-            self.clear_solo();
-        }
         let arr = self.m.bands_with(id, i, "on", json!(on));
         self.set_param(id, "bands", arr);
     }
@@ -1328,9 +1324,7 @@ pub fn down(ui: &mut Ui, id: &'static str, ox: f64, oy: f64, x: f64, y: f64, w: 
         if i < 0 {
             return;
         }
-        let prev = ui.solo.filter(|(s, _)| *s == id).map(|(_, b)| b);
-        ui.set_solo(id, Some(i as usize));
-        ui.viz.alt_solo = Some(prev);
+        ui.hold_solo(id, i as usize);
         ui.drag = Some(Drag::Viz(VDrag { id, ox, oy, w, h, dx: 0.0, dy: 0.0, kind: VKind::AltHold }));
         return;
     }
@@ -1347,7 +1341,7 @@ pub fn down(ui: &mut Ui, id: &'static str, ox: f64, oy: f64, x: f64, y: f64, w: 
                 match part {
                     PillPart::On => toggle_band(ui, id, i),
                     PillPart::Solo => {
-                        let cur = ui.solo == Some((id, i));
+                        let cur = ui.s.solo() == Some((id, i));
                         ui.set_solo(id, if cur { None } else { Some(i) });
                     }
                 }
@@ -1562,8 +1556,7 @@ pub fn drag_end(ui: &mut Ui) {
     if let Some(Drag::Viz(d)) = &ui.drag {
         if matches!(d.kind, VKind::AltHold) {
             let id = d.id;
-            let prev = ui.viz.alt_solo.take().flatten();
-            ui.set_solo(id, prev);
+            ui.release_solo(id);
         }
     }
     ui.viz.xo_drag = None;

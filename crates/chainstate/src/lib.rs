@@ -4,10 +4,12 @@
 
 pub mod bundle;
 mod chain;
+pub mod macros;
+pub mod session;
 mod modules;
 pub mod presets;
 pub mod schema;
 pub mod wizard;
 
-pub use chain::{is_module, module_ids, module_ranges, ChainState, Solo, MODULES};
+pub use chain::{is_module, module_ids, module_ranges, nr_latency_ms, ChainState, Solo, BREATH_MAX_DB, MODULES};
 pub use modules::*;
