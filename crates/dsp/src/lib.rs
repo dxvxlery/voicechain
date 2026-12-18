@@ -3,6 +3,7 @@ pub mod chain;
 pub mod chest;
 pub mod clarity;
 pub mod compressor;
+mod deepfilter;
 pub mod deesser;
 pub mod denoise;
 pub mod dyneq;

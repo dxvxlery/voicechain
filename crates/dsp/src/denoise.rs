@@ -13,6 +13,7 @@
 //!
 //! State is struct-of-arrays in fixed-size arrays so the per-band loops vectorise.
 
+use crate::deepfilter::{DeepFilter, DF_RATE, LATENCY as DF_LATENCY};
 use crate::neural::{Neural, NEURAL_RATE};
 use crate::spectral::Spectral;
 use crate::util::{
@@ -125,6 +126,9 @@ pub enum NrMode {
     Clean,
     /// Short-time spectrum, `SPECTRAL_STUDIO_MS` frames: resolves a low voice's harmonics.
     Studio,
+    /// DeepFilterNet3 on a worker thread (~55 ms, 48 kHz only, feature `deepfilter`); anywhere
+    /// else it falls back to `Studio`.
+    Neural,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -550,6 +554,8 @@ pub struct Denoise {
     delay_pos: usize,
     clean: Spectral,
     studio: Spectral,
+    deep: DeepFilter,
+    deep_db: [f32; NR_BANDS],
 }
 
 fn spectral_size(ms: f32, sample_rate: f32) -> usize {
@@ -594,6 +600,8 @@ impl Denoise {
             delay_pos: 0,
             clean: Spectral::new(sample_rate, spectral_size(SPECTRAL_CLEAN_MS, sample_rate)),
             studio: Spectral::new(sample_rate, spectral_size(SPECTRAL_STUDIO_MS, sample_rate)),
+            deep: DeepFilter::new(),
+            deep_db: [0.0; NR_BANDS],
         };
         d.set_sample_rate(sample_rate);
         d.set_params(&params);
@@ -618,7 +626,29 @@ impl Denoise {
             NrMode::Instant | NrMode::Lookahead => &self.bands.out_db,
             NrMode::Clean => self.clean.band_db(),
             NrMode::Studio => self.studio.band_db(),
+            NrMode::Neural if self.deep_usable() => &self.deep_db,
+            NrMode::Neural => self.studio.band_db(),
         }
+    }
+
+    /// The neural mode runs here: the model is built in and the rate is 48 kHz.
+    fn deep_usable(&self) -> bool {
+        DeepFilter::available() && (self.sample_rate - DF_RATE).abs() < 1.0
+    }
+
+    /// The mode that actually runs for `mode`.
+    fn effective(&self, mode: NrMode) -> NrMode {
+        if mode == NrMode::Neural && !self.deep_usable() { NrMode::Studio } else { mode }
+    }
+
+    /// True while DeepFilterNet's output is in use (the neural mode, model loaded).
+    pub fn deep_active(&self) -> bool {
+        self.effective(self.mode) == NrMode::Neural && self.deep.active()
+    }
+
+    /// The neural mode was chosen but its model could not be loaded.
+    pub fn deep_failed(&self) -> bool {
+        self.deep.failed()
     }
 
     /// How much the neural hint may deepen the cut, 0–100 %. 0 (the default) keeps the
@@ -870,6 +900,7 @@ impl Module for Denoise {
         // A new delay is switched in silence: the fade-out runs in the old mode first.
         self.pending = if p.mode != self.mode { Some(p.mode) } else { None };
         self.amount.set_target(self.params.amount);
+        self.deep.set_amount(self.params.amount);
         // Sensitivity is the SNR at which a band is fully open, as before; 12 dB = plain Wiener.
         self.inv_mu = fast_exp2(-(self.params.sensitivity_db - 12.0) / 20.0 * std::f32::consts::LOG2_10);
     }
@@ -942,6 +973,8 @@ impl Denoise {
             NrMode::Lookahead => self.look_delay.len(),
             NrMode::Clean => self.clean.latency(),
             NrMode::Studio => self.studio.latency(),
+            NrMode::Neural if self.deep_usable() => DF_LATENCY,
+            NrMode::Neural => self.studio.latency(),
         }
     }
 
@@ -952,19 +985,28 @@ impl Denoise {
         self.look_pos = 0;
         self.look_delay.iter_mut().for_each(|v| *v = 0.0);
         self.delay_pos = 0;
-        match self.mode {
+        let mode = self.effective(self.mode);
+        match mode {
             NrMode::Clean => self.clean.reset(),
             NrMode::Studio => self.studio.reset(),
+            NrMode::Neural => self.deep.reset(),
             _ => {}
         }
+        self.deep.set_enabled(mode == NrMode::Neural);
+        self.deep_db = [0.0; NR_BANDS];
     }
 
     fn process_mode(&mut self, buf: &mut [f32]) {
-        if matches!(self.mode, NrMode::Clean | NrMode::Studio) {
-            self.process_spectral(buf);
-            return;
+        match self.effective(self.mode) {
+            NrMode::Neural => {
+                self.deep.process(buf);
+                self.reduction_db = self.deep.reduction_db();
+                self.deep_db = [self.reduction_db; NR_BANDS];
+                self.neural_used = false;
+            }
+            NrMode::Clean | NrMode::Studio => self.process_spectral(buf),
+            NrMode::Instant | NrMode::Lookahead => self.process_bank(buf),
         }
-        self.process_bank(buf);
     }
 
     fn process_spectral(&mut self, buf: &mut [f32]) {

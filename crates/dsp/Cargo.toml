@@ -10,3 +10,9 @@ workspace = true
 [dependencies]
 nnnoiseless = { version = "0.5", default-features = false }
 realfft = "3.5"
+deep-filter-rt = { version = "0.2", optional = true }
+ndarray = { version = "0.17", optional = true }
+
+[features]
+# DeepFilterNet3 as the denoiser's `NrMode::Neural` (tract and the ~8 MB model; slow to compile).
+deepfilter = ["dep:deep-filter-rt", "dep:ndarray"]

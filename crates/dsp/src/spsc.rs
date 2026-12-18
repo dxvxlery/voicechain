@@ -87,6 +87,31 @@ impl Consumer {
         true
     }
 
+    /// Samples waiting to be read.
+    pub fn available(&self) -> u32 {
+        self.ring.head.load(Ordering::Acquire).wrapping_sub(self.tail)
+    }
+
+    /// Drops up to `n` waiting samples and returns how many.
+    pub fn skip(&mut self, n: u32) -> u32 {
+        let n = n.min(self.available());
+        self.tail = self.tail.wrapping_add(n);
+        self.ring.tail.store(self.tail, Ordering::Release);
+        n
+    }
+
+    /// Reads one sample if one is waiting.
+    pub fn pop_one(&mut self) -> Option<f32> {
+        if self.available() == 0 {
+            return None;
+        }
+        let at = self.tail & self.ring.mask;
+        let v = f32::from_bits(self.ring.buf[at as usize].load(Ordering::Relaxed));
+        self.tail = self.tail.wrapping_add(1);
+        self.ring.tail.store(self.tail, Ordering::Release);
+        Some(v)
+    }
+
     /// Drops everything waiting.
     pub fn clear(&mut self) {
         self.tail = self.ring.head.load(Ordering::Acquire);

@@ -241,6 +241,7 @@ impl ChainState {
                     NrKind::Fast => NrMode::Lookahead,
                     NrKind::Clean => NrMode::Clean,
                     NrKind::Studio => NrMode::Studio,
+                    NrKind::Neural => NrMode::Neural,
                 },
             },
             denoise_ai: self.nr.ai,

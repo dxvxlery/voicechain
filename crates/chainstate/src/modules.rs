@@ -127,7 +127,8 @@ impl Gate {
     }
 }
 
-/// Delay the denoiser may add: none, 5 ms of look-ahead, or a short-time spectrum (~11/~21 ms).
+/// Delay the denoiser may add: none, 5 ms of look-ahead, a short-time spectrum (~11/~21 ms) or
+/// the DeepFilterNet3 model (~55 ms).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NrKind {
@@ -136,6 +137,7 @@ pub enum NrKind {
     Fast,
     Clean,
     Studio,
+    Neural,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -627,7 +629,7 @@ impl Nr {
     fn set_extra(&mut self, key: &str, v: &Value, w: &str) -> Result<(), String> {
         match key {
             "post" => self.post = v.as_bool().ok_or_else(|| format!("{w}: true или false"))?,
-            "mode" => self.mode = parse(v, || format!("{w}: instant, fast, clean или studio"))?,
+            "mode" => self.mode = parse(v, || format!("{w}: instant, fast, clean, studio или neural"))?,
             _ => return Err(unknown(w)),
         }
         Ok(())

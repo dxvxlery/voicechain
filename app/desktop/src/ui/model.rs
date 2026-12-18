@@ -87,7 +87,7 @@ const ONOFF: &[Ch] = &[ch(ChV::B(false), "Выкл"), ch(ChV::B(true), "Вкл")
 const SAT_MODES: &[Ch] = &[ch(ChV::S("tape"), "Лента"), ch(ChV::S("tube"), "Лампа"), ch(ChV::S("hard"), "Жёсткая")];
 const EXC_MODES: &[Ch] = &[ch(ChV::S("tube"), "Лампа"), ch(ChV::S("tape"), "Лента")];
 const NR_MODES: &[Ch] =
-    &[ch(ChV::S("instant"), "0 мс"), ch(ChV::S("fast"), "5 мс"), ch(ChV::S("clean"), "11 мс"), ch(ChV::S("studio"), "21 мс")];
+    &[ch(ChV::S("instant"), "0 мс"), ch(ChV::S("fast"), "5 мс"), ch(ChV::S("clean"), "11 мс"), ch(ChV::S("studio"), "21 мс"), ch(ChV::S("neural"), "ИИ 55 мс")];
 const NR_POS: &[Ch] = &[ch(ChV::B(false), "В начале"), ch(ChV::B(true), "После сжатия")];
 const DEESS_DET: &[Ch] = &[ch(ChV::S("level"), "По громкости"), ch(ChV::S("ratio"), "По доле шипящих")];
 const MB_DET: &[Ch] = &[ch(ChV::S("peak"), "По пикам"), ch(ChV::S("rms"), "По среднему")];
@@ -671,6 +671,7 @@ pub fn mod_latency(m: &Model, id: &str) -> f64 {
             "fast" => 5.0,
             "clean" => 11.0,
             "studio" => 21.0,
+            "neural" => 55.0,
             _ => 0.0,
         },
         _ => 0.0,

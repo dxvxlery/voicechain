@@ -27,9 +27,9 @@ use crate::{Module, STAGES};
 const FADE_MS: f32 = 10.0;
 const GAIN_GLIDE_MS: f32 = 20.0;
 const SLOT_CHUNK: usize = 256;
-/// Covers the longest module latency: the denoiser's studio mode (one 1024-sample frame, ~23 ms
-/// at 44.1 kHz) and the limiter's look-ahead (7 ms).
-const MAX_COMPENSATION_MS: f32 = 32.0;
+/// Covers the longest module latency: the denoiser's neural mode (55 ms at 48 kHz); the studio
+/// mode is one 1024-sample frame (~23 ms at 44.1 kHz), the limiter's look-ahead 7 ms.
+const MAX_COMPENSATION_MS: f32 = 64.0;
 const INPUT_CLAMP: f32 = 16.0;
 /// Order switch: fade out, swap, fade back in — each half this long.
 const ORDER_FADE_MS: f32 = 5.0;
